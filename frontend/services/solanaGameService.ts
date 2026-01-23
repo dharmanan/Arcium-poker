@@ -14,6 +14,7 @@ import {
 const IDL = {
   version: '0.1.0',
   name: 'crypto_bluff',
+  address: '11111111111111111111111111111111',
   instructions: [
     {
       name: 'create_game',
@@ -105,7 +106,8 @@ const getProvider = (connection: Connection, wallet: AnchorWallet) => {
 
 const getProgram = (connection: Connection, wallet: AnchorWallet, programId: PublicKey) => {
   const provider = getProvider(connection, wallet);
-  return new (Program as any)(IDL, programId, provider) as Program;
+  const idlWithAddress = { ...IDL, address: programId.toBase58() } as Idl;
+  return new (Program as any)(idlWithAddress, provider) as Program;
 };
 
 const enumToString = (value: unknown) => {

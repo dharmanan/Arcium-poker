@@ -30,7 +30,7 @@ export default function App() {
     const [gameState, setGameState] = useState<GameState>(initializeLobby());
     const [showMyCards, setShowMyCards] = useState(true);
     const [theme, setTheme] = useState<Theme>('midnight');
-    const [botsEnabled, setBotsEnabled] = useState(true);
+    const [botsEnabled, setBotsEnabled] = useState(false);
     const [inGame, setInGame] = useState(false);
     const [handStarted, setHandStarted] = useState(false);
     const [hostPublicKeyInput, setHostPublicKeyInput] = useState('');
