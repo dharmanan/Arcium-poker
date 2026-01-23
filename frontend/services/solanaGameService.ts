@@ -168,8 +168,8 @@ export const createGame = async (params: {
     .accounts({
       host,
       game: gamePda,
-      playerState: playerStatePda,
-      systemProgram: SystemProgram.programId
+      player_state: playerStatePda,
+      system_program: SystemProgram.programId
     })
     .rpc();
 
@@ -193,8 +193,8 @@ export const joinGame = async (params: {
     .accounts({
       player,
       game: gamePda,
-      playerState: playerStatePda,
-      systemProgram: SystemProgram.programId
+      player_state: playerStatePda,
+      system_program: SystemProgram.programId
     })
     .rpc();
 
@@ -217,8 +217,8 @@ export const initPlayerState = async (params: {
     .accounts({
       player,
       game: gamePda,
-      playerState: playerStatePda,
-      systemProgram: SystemProgram.programId
+      player_state: playerStatePda,
+      system_program: SystemProgram.programId
     })
     .rpc();
 
@@ -242,7 +242,7 @@ export const placeBet = async (params: {
     .bet(new BN(amountLamports), { [action]: {} })
     .accounts({
       game: gamePda,
-      playerState: playerStatePda,
+      player_state: playerStatePda,
       player
     })
     .rpc();

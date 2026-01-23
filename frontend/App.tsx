@@ -8,6 +8,7 @@ import { playSound } from './utils/soundEffects';
 import { useAnchorWallet, useConnection, useWallet } from '@solana/wallet-adapter-react';
 import { WalletMultiButton } from '@solana/wallet-adapter-react-ui';
 import { PublicKey } from '@solana/web3.js';
+import { fetchChipBalance, getOrCreateMint, mintChips } from './services/chipTokenService';
 import {
     createGame,
     deriveGamePda,
@@ -46,6 +47,9 @@ export default function App() {
     const [onChainStatus, setOnChainStatus] = useState<string>('');
     const [entryStatus, setEntryStatus] = useState<string>('');
     const [lastSignature, setLastSignature] = useState<string | null>(null);
+    const [chipMint, setChipMint] = useState<PublicKey | null>(null);
+    const [chipBalance, setChipBalance] = useState<string>('0');
+    const [chipStatus, setChipStatus] = useState<string>('');
     const [onChainGame, setOnChainGame] = useState<OnChainGame | null>(null);
     const [onChainPlayer, setOnChainPlayer] = useState<OnChainPlayerState | null>(null);
     const [buyInLamports, setBuyInLamports] = useState<number>(1_000_000);
@@ -320,6 +324,46 @@ export default function App() {
         }
     };
 
+    const refreshChipBalance = async (mint: PublicKey, owner: PublicKey) => {
+        const balance = await fetchChipBalance({ connection, mint, owner });
+        setChipBalance(balance);
+    };
+
+    const handleMintChips = async () => {
+        if (!connected || !publicKey) {
+            setChipStatus('Connect wallet to mint chips');
+            return;
+        }
+
+        try {
+            setChipStatus('Preparing chip mint...');
+            const mint = chipMint ?? (await getOrCreateMint(connection, wallet));
+            setChipMint(mint);
+            setChipStatus('Minting chips...');
+            const { signature } = await mintChips({ connection, wallet, mint, amount: 1_000 });
+            setLastSignature(signature);
+            await refreshChipBalance(mint, publicKey);
+            setChipStatus('Chips minted');
+        } catch (error) {
+            setChipStatus(formatError(error));
+        }
+    };
+
+    const handleRefreshChips = async () => {
+        if (!connected || !publicKey || !chipMint) {
+            setChipStatus('Mint chips first');
+            return;
+        }
+
+        try {
+            setChipStatus('Refreshing chip balance...');
+            await refreshChipBalance(chipMint, publicKey);
+            setChipStatus('Chip balance updated');
+        } catch (error) {
+            setChipStatus(formatError(error));
+        }
+    };
+
 
   const toggleTheme = () => {
     setTheme(prev => prev === 'midnight' ? 'synthwave' : 'midnight');
@@ -501,6 +545,18 @@ export default function App() {
                         Private Entry
                     </button>
                     <button
+                        onClick={() => void handleMintChips()}
+                        className="px-3 py-1 rounded-full text-[10px] font-bold tracking-widest uppercase bg-amber-500/20 text-amber-100 border border-amber-400/40 hover:bg-amber-500/30"
+                    >
+                        Get Chips
+                    </button>
+                    <button
+                        onClick={() => void handleRefreshChips()}
+                        className="px-3 py-1 rounded-full text-[10px] font-bold tracking-widest uppercase bg-amber-500/10 text-amber-200 border border-amber-400/30 hover:bg-amber-500/20"
+                    >
+                        Refresh Chips
+                    </button>
+                    <button
                         onClick={handleCreateGameOnChain}
                         className="px-3 py-1 rounded-full text-[10px] font-bold tracking-widest uppercase bg-neon-blue/20 text-neon-blue border border-neon-blue/40 hover:bg-neon-blue/30"
                     >
@@ -539,9 +595,19 @@ export default function App() {
                         {onChainStatus}
                     </div>
                 )}
+                {chipMint && (
+                    <div className="pointer-events-auto mt-1 text-[10px] text-amber-200/80">
+                        Chip balance: {chipBalance}
+                    </div>
+                )}
                 {entryStatus && (
                     <div className="pointer-events-auto mt-1 text-[10px] text-purple-200/80">
                         {entryStatus}
+                    </div>
+                )}
+                {chipStatus && (
+                    <div className="pointer-events-auto mt-1 text-[10px] text-amber-200/80">
+                        {chipStatus}
                     </div>
                 )}
                 {lastSignature && (
