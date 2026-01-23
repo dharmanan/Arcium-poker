@@ -3,7 +3,7 @@ declare module "@coral-xyz/anchor" {
 	export const AnchorProvider: any;
 	export type Idl = any;
 	export class Program<IDL = Idl> {
-		constructor(idl: IDL, programId: any, provider: any);
+		constructor(idl: IDL, provider?: any, coder?: any, getCustomResolver?: any);
 		methods: any;
 	}
 	export class Wallet {

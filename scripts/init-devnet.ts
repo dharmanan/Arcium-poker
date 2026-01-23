@@ -50,7 +50,7 @@ async function main() {
   const idl = JSON.parse(fs.readFileSync(idlPath, "utf-8")) as Idl;
   
   // Create program interface
-  const program = new Program(idl, PROGRAM_ID, provider);
+  const program = new Program(idl, provider);
   
   // Get cluster addresses
   const clusterAccount = getClusterAccAddress(CLUSTER_OFFSET);
@@ -105,6 +105,11 @@ async function main() {
       let initMethodName = `init${circuitName.split('_').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join('')}CompDef`;
       
       // Try to call the init method
+      if (typeof (program.methods as any)[initMethodName] !== "function") {
+        console.log(`  ✗ Missing method ${initMethodName} in IDL, skipping...`);
+        continue;
+      }
+
       console.log(`  Calling ${initMethodName}...`);
       
       // Use the generated init instruction
