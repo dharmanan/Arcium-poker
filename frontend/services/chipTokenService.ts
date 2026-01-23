@@ -1,14 +1,6 @@
 import { Keypair, PublicKey, SystemProgram, Transaction } from '@solana/web3.js';
 import type { WalletContextState } from '@solana/wallet-adapter-react';
-import {
-  MINT_SIZE,
-  TOKEN_PROGRAM_ID,
-  createAssociatedTokenAccountInstruction,
-  createInitializeMintInstruction,
-  createMintToInstruction,
-  createTransferInstruction,
-  getAssociatedTokenAddress
-} from '@solana/spl-token';
+import { ASSOCIATED_TOKEN_PROGRAM_ID, MintLayout, TOKEN_PROGRAM_ID, Token } from '@solana/spl-token';
 
 const getMintStorageKey = (walletKey: string) => `chipMint_${walletKey}`;
 
@@ -52,7 +44,7 @@ export const getOrCreateMint = async (connection: Parameters<WalletContextState[
   }
 
   const mintKeypair = Keypair.generate();
-  const rent = await connection.getMinimumBalanceForRentExemption(MINT_SIZE);
+  const rent = await connection.getMinimumBalanceForRentExemption(MintLayout.span);
 
   const transaction = new Transaction();
   transaction.add(
@@ -60,10 +52,16 @@ export const getOrCreateMint = async (connection: Parameters<WalletContextState[
       fromPubkey: wallet.publicKey,
       newAccountPubkey: mintKeypair.publicKey,
       lamports: rent,
-      space: MINT_SIZE,
+      space: MintLayout.span,
       programId: TOKEN_PROGRAM_ID
     }),
-    createInitializeMintInstruction(mintKeypair.publicKey, 0, wallet.publicKey, wallet.publicKey)
+    Token.createInitMintInstruction(
+      TOKEN_PROGRAM_ID,
+      mintKeypair.publicKey,
+      0,
+      wallet.publicKey,
+      wallet.publicKey
+    )
   );
 
   await sendAndConfirm(connection, wallet, transaction, [mintKeypair]);
@@ -82,17 +80,24 @@ export const getOrCreateAta = async (params: {
     throw new Error('Wallet not connected');
   }
 
-  const ata = await getAssociatedTokenAddress(mint, owner, false, TOKEN_PROGRAM_ID);
+  const ata = await Token.getAssociatedTokenAddress(
+    ASSOCIATED_TOKEN_PROGRAM_ID,
+    TOKEN_PROGRAM_ID,
+    mint,
+    owner,
+    false
+  );
   const info = await connection.getAccountInfo(ata);
   if (!info) {
     const transaction = new Transaction();
     transaction.add(
-      createAssociatedTokenAccountInstruction(
-        wallet.publicKey,
+      Token.createAssociatedTokenAccountInstruction(
+        ASSOCIATED_TOKEN_PROGRAM_ID,
+        TOKEN_PROGRAM_ID,
+        mint,
         ata,
         owner,
-        mint,
-        TOKEN_PROGRAM_ID
+        wallet.publicKey
       )
     );
     await sendAndConfirm(connection, wallet, transaction);
@@ -115,7 +120,14 @@ export const mintChips = async (params: {
   const ata = await getOrCreateAta({ connection, wallet, mint, owner: wallet.publicKey });
 
   const transaction = new Transaction();
-  transaction.add(createMintToInstruction(mint, ata, wallet.publicKey, amount, [], TOKEN_PROGRAM_ID));
+  transaction.add(Token.createMintToInstruction(
+    TOKEN_PROGRAM_ID,
+    mint,
+    ata,
+    wallet.publicKey,
+    [],
+    amount
+  ));
   const signature = await sendAndConfirm(connection, wallet, transaction);
 
   return { signature, ata };
@@ -137,7 +149,14 @@ export const payEntryFee = async (params: {
   const hostAta = await getOrCreateAta({ connection, wallet, mint, owner: host });
 
   const transaction = new Transaction();
-  transaction.add(createTransferInstruction(payerAta, hostAta, wallet.publicKey, amount, [], TOKEN_PROGRAM_ID));
+  transaction.add(Token.createTransferInstruction(
+    TOKEN_PROGRAM_ID,
+    payerAta,
+    hostAta,
+    wallet.publicKey,
+    [],
+    amount
+  ));
   const signature = await sendAndConfirm(connection, wallet, transaction);
 
   return { signature, payerAta, hostAta };
@@ -149,7 +168,13 @@ export const fetchChipBalance = async (params: {
   owner: PublicKey;
 }) => {
   const { connection, mint, owner } = params;
-  const ata = await getAssociatedTokenAddress(mint, owner, false, TOKEN_PROGRAM_ID);
+  const ata = await Token.getAssociatedTokenAddress(
+    ASSOCIATED_TOKEN_PROGRAM_ID,
+    TOKEN_PROGRAM_ID,
+    mint,
+    owner,
+    false
+  );
   const info = await connection.getTokenAccountBalance(ata).catch(() => null);
   return info?.value?.uiAmountString ?? '0';
 };
