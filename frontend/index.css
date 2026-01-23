@@ -1,0 +1,63 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  /* Midnight Theme (Default) - Green Felt, Cyan Accents, Dark Brown Rail */
+  --color-bg-main: 5 5 5; /* #050505 */
+  --color-bg-secondary: 26 11 5; /* #1a0b05 */
+
+  --color-felt: 15 92 62; /* #0f5c3e */
+  --color-felt-light: 26 140 94; /* #1a8c5e */
+  --color-felt-dark: 6 51 33; /* #063321 */
+
+  --color-rail-light: 92 58 33; /* #5c3a21 */
+  --color-rail-dark: 42 23 10; /* #2a170a */
+
+  --color-neon-blue: 0 240 255; /* #00F0FF */
+  --color-neon-pink: 255 0 229; /* #FF00E5 */
+  --color-neon-green: 0 255 148; /* #00FF94 */
+  --color-neon-yellow: 255 230 0; /* #FFE600 */
+}
+
+.theme-synthwave {
+  /* Synthwave Theme - Purple Felt, Magenta Accents, Metallic Rail */
+  --color-bg-main: 19 0 31; /* #13001f */
+  --color-bg-secondary: 36 10 58; /* #240a3a */
+
+  --color-felt: 45 10 70; /* #2d0a46 */
+  --color-felt-light: 88 28 135; /* #581c87 (purple-800) */
+  --color-felt-dark: 19 4 30; /* #13041e */
+
+  --color-rail-light: 71 85 105; /* #475569 (slate-600) */
+  --color-rail-dark: 15 23 42; /* #0f172a (slate-900) */
+
+  /* Swap Primary Accents for High Contrast */
+  --color-neon-blue: 255 0 229; /* Magenta becomes primary */
+  --color-neon-pink: 0 240 255; /* Cyan becomes secondary */
+  --color-neon-green: 234 179 8; /* Yellow/Gold becomes success */
+  --color-neon-yellow: 244 114 182; /* Pinkish yellow */
+}
+
+body {
+  background-color: rgb(var(--color-bg-main));
+  color: white;
+  overflow-x: hidden;
+  transition: background-color 0.5s ease;
+}
+
+.perspective-1000 {
+  perspective: 1000px;
+}
+
+.backface-hidden {
+  backface-visibility: hidden;
+}
+
+.preserve-3d {
+  transform-style: preserve-3d;
+}
+
+.rotate-y-180 {
+  transform: rotateY(180deg);
+}
