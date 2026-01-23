@@ -53,6 +53,9 @@ export default function App() {
     const [chipMint, setChipMint] = useState<PublicKey | null>(null);
     const [chipBalance, setChipBalance] = useState<string>('0');
     const [chipStatus, setChipStatus] = useState<string>('');
+    const [lobbyStatus, setLobbyStatus] = useState<string>('');
+    const [seatedPlayers, setSeatedPlayers] = useState<number>(2);
+    const [playersSeated, setPlayersSeated] = useState<boolean>(false);
     const clientKeyRef = useRef<Uint8Array | null>(null);
     const [onChainGame, setOnChainGame] = useState<OnChainGame | null>(null);
     const [onChainPlayer, setOnChainPlayer] = useState<OnChainPlayerState | null>(null);
@@ -63,6 +66,26 @@ export default function App() {
             setHostPublicKeyInput(publicKey.toBase58());
         }
     }, [publicKey, hostPublicKeyInput]);
+
+    useEffect(() => {
+        if (!publicKey) {
+            setChipMint(null);
+            setChipBalance('0');
+            return;
+        }
+
+        const storageKey = `chipMint_${publicKey.toBase58()}`;
+        const storedMint = window.localStorage.getItem(storageKey);
+        if (storedMint) {
+            try {
+                const mint = new PublicKey(storedMint);
+                setChipMint(mint);
+                void refreshChipBalance(mint, publicKey);
+            } catch {
+                window.localStorage.removeItem(storageKey);
+            }
+        }
+    }, [publicKey]);
 
 
     const getHostPublicKey = () => {
@@ -292,6 +315,35 @@ export default function App() {
       setHandStarted(true);
       setGameState(prev => startNewHand(prev));
   };
+
+    const seatLobbyPlayers = () => {
+        if (seatedPlayers < 2) {
+            setLobbyStatus('At least 2 players required');
+            return;
+        }
+
+        setGameState(prev => {
+            const nextPlayers = prev.players.map((player, index) => {
+                const seated = index < seatedPlayers;
+                return {
+                    ...player,
+                    chips: seated ? 5000 : 0,
+                    isFolded: !seated,
+                    isActive: false,
+                    currentBet: 0,
+                    cards: []
+                };
+            });
+            return {
+                ...prev,
+                players: nextPlayers,
+                lastAction: 'Players seated'
+            };
+        });
+
+        setPlayersSeated(true);
+        setLobbyStatus('Players seated. Ready to start.');
+    };
 
     const handlePrivateEntry = async () => {
         if (!programId) {
@@ -665,16 +717,42 @@ export default function App() {
                  {!handStarted && (
                         <div className="absolute inset-0 z-40 flex items-center justify-center pointer-events-none">
                             <div className="pointer-events-auto text-center bg-black/70 border border-white/10 rounded-2xl px-8 py-6 shadow-[0_0_40px_rgba(0,0,0,0.5)]">
-                                <div className="text-xs uppercase tracking-widest text-white/60 mb-2">Ready to play</div>
-                                <button
-                                    onClick={() => {
-                                        setHandStarted(true);
-                                        setGameState(prev => startNewHand(prev));
-                                    }}
-                                    className="bg-gradient-to-b from-neon-blue to-blue-600 hover:from-cyan-300 hover:to-blue-500 text-black font-display font-bold text-lg px-8 py-3 rounded-full shadow-[0_0_40px_rgba(0,240,255,0.5)] border border-white/20 transition-all"
-                                >
-                                    Start Hand
-                                </button>
+                                <div className="text-xs uppercase tracking-widest text-white/60 mb-2">Lobby</div>
+                                <div className="flex flex-col gap-3">
+                                    <label className="flex items-center justify-center gap-2 text-[10px] text-white/70">
+                                        Players
+                                        <input
+                                            type="number"
+                                            min={2}
+                                            max={6}
+                                            value={seatedPlayers}
+                                            onChange={(event) => setSeatedPlayers(Math.max(2, Math.min(6, Number(event.target.value) || 2)))}
+                                            className="w-16 rounded bg-black/40 border border-white/10 px-2 py-1 text-white/90"
+                                        />
+                                    </label>
+                                    <button
+                                        onClick={seatLobbyPlayers}
+                                        className="bg-black/40 border border-white/20 text-white/80 text-xs font-bold px-4 py-2 rounded-full hover:bg-black/60"
+                                    >
+                                        Seat Players
+                                    </button>
+                                    <button
+                                        onClick={() => {
+                                            if (!playersSeated) {
+                                                setLobbyStatus('Seat players first');
+                                                return;
+                                            }
+                                            setHandStarted(true);
+                                            setGameState(prev => startNewHand(prev));
+                                        }}
+                                        className={`bg-gradient-to-b from-neon-blue to-blue-600 hover:from-cyan-300 hover:to-blue-500 text-black font-display font-bold text-lg px-8 py-3 rounded-full shadow-[0_0_40px_rgba(0,240,255,0.5)] border border-white/20 transition-all ${playersSeated ? '' : 'opacity-60 cursor-not-allowed'}`}
+                                    >
+                                        Start Hand
+                                    </button>
+                                    {lobbyStatus && (
+                                        <div className="text-[10px] text-amber-200/80">{lobbyStatus}</div>
+                                    )}
+                                </div>
                             </div>
                         </div>
                  )}
@@ -696,7 +774,7 @@ export default function App() {
       </main>
 
     {/* Controls */}
-      {myPlayer && !myPlayer.isFolded && myPlayer.isActive && !gameState.winners && (
+      {handStarted && myPlayer && !myPlayer.isFolded && myPlayer.isActive && !gameState.winners && (
           <BetControls 
             currentCallAmount={gameState.currentBet - myPlayer.currentBet}
             currentTotalBet={gameState.currentBet}
