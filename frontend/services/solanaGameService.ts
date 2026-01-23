@@ -179,8 +179,8 @@ export const createGame = async (params: {
     .accounts({
       host,
       game: gamePda,
-      player_state: playerStatePda,
-      system_program: SystemProgram.programId
+      playerState: playerStatePda,
+      systemProgram: SystemProgram.programId
     })
     .rpc();
 
@@ -204,8 +204,8 @@ export const joinGame = async (params: {
     .accounts({
       player,
       game: gamePda,
-      player_state: playerStatePda,
-      system_program: SystemProgram.programId
+      playerState: playerStatePda,
+      systemProgram: SystemProgram.programId
     })
     .rpc();
 
@@ -228,8 +228,8 @@ export const initPlayerState = async (params: {
     .accounts({
       player,
       game: gamePda,
-      player_state: playerStatePda,
-      system_program: SystemProgram.programId
+      playerState: playerStatePda,
+      systemProgram: SystemProgram.programId
     })
     .rpc();
 
@@ -253,7 +253,7 @@ export const placeBet = async (params: {
     .bet(new BN(amountLamports), { [action]: {} })
     .accounts({
       game: gamePda,
-      player_state: playerStatePda,
+      playerState: playerStatePda,
       player
     })
     .rpc();
@@ -300,18 +300,18 @@ export const queueProveEntryFee = async (params: {
     .queueProveEntryFee(computationOffset, Array.from(clientPubkey))
     .accounts({
       payer,
-      sign_pda_account: signPdaAccount,
-      mxe_account: mxeAccount,
-      mempool_account: mempoolAccount,
-      executing_pool: executingPool,
-      computation_account: computationAccount,
-      comp_def_account: compDefAccount,
-      cluster_account: clusterAccount,
-      pool_account: ARCIUM_POOL_ACCOUNT,
-      clock_account: ARCIUM_CLOCK_ACCOUNT,
-      system_program: SystemProgram.programId,
-      arcium_program: ARCIUM_PROGRAM_ID,
-      player_state: playerStatePda
+      signPdaAccount: signPdaAccount,
+      mxeAccount: mxeAccount,
+      mempoolAccount: mempoolAccount,
+      executingPool: executingPool,
+      computationAccount: computationAccount,
+      compDefAccount: compDefAccount,
+      clusterAccount: clusterAccount,
+      poolAccount: ARCIUM_POOL_ACCOUNT,
+      clockAccount: ARCIUM_CLOCK_ACCOUNT,
+      systemProgram: SystemProgram.programId,
+      arciumProgram: ARCIUM_PROGRAM_ID,
+      playerState: playerStatePda
     })
     .rpc();
 

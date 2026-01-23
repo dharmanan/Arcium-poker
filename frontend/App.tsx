@@ -275,10 +275,8 @@ export default function App() {
 
     const handleUserAction = (action: BetAction, amount?: number) => {
         if (!handStarted) return;
-        const newState = handlePlayerAction(gameState, myPlayerId, action, amount);
-        setGameState(newState);
-
         if (!programId || !connected || !publicKey || !anchorWallet || !onChainGamePda || !onChainPlayerPda) {
+            setOnChainStatus('Create/Join game first to send on-chain bets');
             return;
         }
 
@@ -305,6 +303,8 @@ export default function App() {
                 setLastSignature(result.signature);
                 setOnChainStatus('Bet sent on-chain');
                 await refreshOnChainState(onChainGamePda, onChainPlayerPda);
+                const newState = handlePlayerAction(gameState, myPlayerId, action, amount);
+                setGameState(newState);
             } catch (error) {
                 setOnChainStatus(formatError(error));
             }
