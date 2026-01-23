@@ -40,7 +40,9 @@ const IDL = {
         { name: 'player_state', writable: true, signer: false },
         { name: 'system_program', writable: false, signer: false }
       ],
-      args: []
+      args: [
+        { name: 'buy_in', type: 'u64' }
+      ]
     },
     {
       name: 'bet',
@@ -179,14 +181,15 @@ export const joinGame = async (params: {
   wallet: AnchorWallet;
   programId: PublicKey;
   gamePda: PublicKey;
+  buyInLamports: number;
 }) => {
-  const { connection, wallet, programId, gamePda } = params;
+  const { connection, wallet, programId, gamePda, buyInLamports } = params;
   const program = getProgram(connection, wallet, programId);
   const player = wallet.publicKey as PublicKey;
   const [playerStatePda] = derivePlayerStatePda(programId, gamePda, player);
 
   const signature = await program.methods
-    .joinGame()
+    .joinGame(new BN(buyInLamports))
     .accounts({
       player,
       game: gamePda,

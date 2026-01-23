@@ -193,7 +193,8 @@ export default function App() {
                 connection,
                 wallet: anchorWallet,
                 programId: programKey,
-                gamePda
+                gamePda,
+                buyInLamports
             });
             setOnChainPlayerPda(result.playerStatePda);
             setLastSignature(result.signature);
