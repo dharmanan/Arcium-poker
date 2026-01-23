@@ -8,6 +8,7 @@ import { playSound } from './utils/soundEffects';
 import { useAnchorWallet, useConnection, useWallet } from '@solana/wallet-adapter-react';
 import { WalletMultiButton } from '@solana/wallet-adapter-react-ui';
 import { PublicKey } from '@solana/web3.js';
+import { x25519 } from '@arcium-hq/client';
 import { fetchChipBalance, getOrCreateMint, mintChips } from './services/chipTokenService';
 import {
     createGame,
@@ -18,6 +19,7 @@ import {
     initPlayerState,
     joinGame,
     placeBet,
+    queueProveEntryFee,
     type OnChainGame,
     type OnChainPlayerState
 } from './services/solanaGameService';
@@ -40,6 +42,7 @@ export default function App() {
     const programId = import.meta.env.VITE_PROGRAM_ID as string | undefined;
     const rpcUrl = import.meta.env.VITE_SOLANA_RPC_URL as string | undefined;
     const cluster = import.meta.env.VITE_SOLANA_CLUSTER as string | undefined;
+    const clusterOffset = Number(import.meta.env.VITE_ARCIUM_CLUSTER_OFFSET ?? 0);
 
     const [onChainGameId, setOnChainGameId] = useState<number>(() => Math.floor(Date.now() / 1000));
     const [onChainGamePda, setOnChainGamePda] = useState<PublicKey | null>(null);
@@ -50,6 +53,7 @@ export default function App() {
     const [chipMint, setChipMint] = useState<PublicKey | null>(null);
     const [chipBalance, setChipBalance] = useState<string>('0');
     const [chipStatus, setChipStatus] = useState<string>('');
+    const clientKeyRef = useRef<Uint8Array | null>(null);
     const [onChainGame, setOnChainGame] = useState<OnChainGame | null>(null);
     const [onChainPlayer, setOnChainPlayer] = useState<OnChainPlayerState | null>(null);
     const [buyInLamports, setBuyInLamports] = useState<number>(1_000_000);
@@ -300,6 +304,11 @@ export default function App() {
         }
 
         try {
+            if (!clientKeyRef.current) {
+                const privateKey = x25519.utils.randomPrivateKey();
+                clientKeyRef.current = x25519.getPublicKey(privateKey);
+            }
+
             const programKey = new PublicKey(programId);
             const hostKey = getHostPublicKey() ?? publicKey;
             if (!hostKey) {
@@ -310,15 +319,42 @@ export default function App() {
             setOnChainGamePda(gamePda);
 
             setEntryStatus('Creating private entry state...');
-            const result = await initPlayerState({
+            let playerStatePda = onChainPlayerPda;
+            if (!playerStatePda) {
+                try {
+                    const initResult = await initPlayerState({
+                        connection,
+                        wallet: anchorWallet,
+                        programId: programKey,
+                        gamePda
+                    });
+                    playerStatePda = initResult.playerStatePda;
+                    setLastSignature(initResult.signature);
+                } catch (error) {
+                    const message = formatError(error);
+                    if (!message.toLowerCase().includes('already in use')) {
+                        throw error;
+                    }
+                }
+            }
+
+            if (!playerStatePda) {
+                throw new Error('Player state not found');
+            }
+
+            setOnChainPlayerPda(playerStatePda);
+
+            setEntryStatus('Queueing MPC entry proof...');
+            const queueResult = await queueProveEntryFee({
                 connection,
                 wallet: anchorWallet,
                 programId: programKey,
-                gamePda
+                playerStatePda,
+                clusterOffset,
+                clientPubkey: clientKeyRef.current
             });
-            setOnChainPlayerPda(result.playerStatePda);
-            setLastSignature(result.signature);
-            setEntryStatus('Entry state created. Awaiting MPC proof.');
+            setLastSignature(queueResult.signature);
+            setEntryStatus('Entry proof queued. Wait for MPC confirmation.');
         } catch (error) {
             setEntryStatus(formatError(error));
         }

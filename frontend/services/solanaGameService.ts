@@ -1,6 +1,15 @@
 import { AnchorProvider, BN, Program, type Idl } from '@coral-xyz/anchor';
 import { PublicKey, SystemProgram, type Connection } from '@solana/web3.js';
 import type { AnchorWallet } from '@solana/wallet-adapter-react';
+import {
+  getClusterAccAddress,
+  getCompDefAccAddress,
+  getCompDefAccOffset,
+  getComputationAccAddress,
+  getExecutingPoolAccAddress,
+  getMXEAccAddress,
+  getMempoolAccAddress
+} from '@arcium-hq/client';
 
 const IDL = {
   version: '0.1.0',
@@ -248,6 +257,63 @@ export const placeBet = async (params: {
     .rpc();
 
   return { signature };
+};
+
+const ARCIUM_PROGRAM_ID = new PublicKey('Arcj82pX7HxYKLR92qvgZUAd7vGS1k4hQvAFcPATFdEQ');
+const ARCIUM_POOL_ACCOUNT = new PublicKey('G2sRWJvi3xoyh5k2gY49eG9L8YhAEWQPtNb1zb1GXTtC');
+const ARCIUM_CLOCK_ACCOUNT = new PublicKey('7EbMUTLo5DjdzbN7s8BXeZwXzEwNQb1hScfRvWg8a6ot');
+
+const getSignPdaAccount = () => {
+  return PublicKey.findProgramAddressSync([
+    Buffer.from('ArciumSignerAccount')
+  ], ARCIUM_PROGRAM_ID)[0];
+};
+
+export const queueProveEntryFee = async (params: {
+  connection: Connection;
+  wallet: AnchorWallet;
+  programId: PublicKey;
+  playerStatePda: PublicKey;
+  clusterOffset: number;
+  clientPubkey: Uint8Array;
+}) => {
+  const { connection, wallet, programId, playerStatePda, clusterOffset, clientPubkey } = params;
+  const program = getProgram(connection, wallet, programId);
+  const payer = wallet.publicKey as PublicKey;
+
+  const compDefOffsetBytes = getCompDefAccOffset('prove_entry_fee');
+  const compDefOffset = Buffer.from(compDefOffsetBytes).readUInt32LE(0);
+
+  const computationOffset = new BN(Date.now());
+
+  const signPdaAccount = getSignPdaAccount();
+  const mxeAccount = getMXEAccAddress(programId);
+  const mempoolAccount = getMempoolAccAddress(clusterOffset);
+  const executingPool = getExecutingPoolAccAddress(clusterOffset);
+  const computationAccount = getComputationAccAddress(clusterOffset, computationOffset);
+  const compDefAccount = getCompDefAccAddress(programId, compDefOffset);
+  const clusterAccount = getClusterAccAddress(clusterOffset);
+
+  const signature = await (program.methods as any)
+    .queueProveEntryFee(computationOffset, Array.from(clientPubkey))
+    .accounts({
+      payer,
+      sign_pda_account: signPdaAccount,
+      mxe_account: mxeAccount,
+      mempool_account: mempoolAccount,
+      executing_pool: executingPool,
+      computation_account: computationAccount,
+      comp_def_account: compDefAccount,
+      cluster_account: clusterAccount,
+      pool_account: ARCIUM_POOL_ACCOUNT,
+      clock_account: ARCIUM_CLOCK_ACCOUNT,
+      system_program: SystemProgram.programId,
+      arcium_program: ARCIUM_PROGRAM_ID,
+      player_state: playerStatePda
+    })
+    .rpc();
+
+  return { signature, computationOffset };
 };
 
 export const fetchGame = async (params: {
