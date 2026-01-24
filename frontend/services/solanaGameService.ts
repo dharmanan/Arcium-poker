@@ -288,10 +288,10 @@ const ARCIUM_PROGRAM_ID = new PublicKey('Arcj82pX7HxYKLR92qvgZUAd7vGS1k4hQvAFcPA
 const ARCIUM_POOL_ACCOUNT = new PublicKey('G2sRWJvi3xoyh5k2gY49eG9L8YhAEWQPtNb1zb1GXTtC');
 const ARCIUM_CLOCK_ACCOUNT = new PublicKey('7EbMUTLo5DjdzbN7s8BXeZwXzEwNQb1hScfRvWg8a6ot');
 
-const getSignPdaAccount = () => {
+const getSignPdaAccount = (programId: PublicKey) => {
   return PublicKey.findProgramAddressSync([
     Buffer.from('ArciumSignerAccount')
-  ], ARCIUM_PROGRAM_ID)[0];
+  ], programId)[0];
 };
 
 export const queueProveEntryFee = async (params: {
@@ -311,7 +311,7 @@ export const queueProveEntryFee = async (params: {
 
   const computationOffset = new BN(Date.now());
 
-  const signPdaAccount = getSignPdaAccount();
+  const signPdaAccount = getSignPdaAccount(programId);
   const mxeAccount = getMXEAccAddress(programId);
   const mempoolAccount = getMempoolAccAddress(clusterOffset);
   const executingPool = getExecutingPoolAccAddress(clusterOffset);
