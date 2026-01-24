@@ -64,6 +64,15 @@ export default function App() {
     const [buyInLamports, setBuyInLamports] = useState<number>(1_000_000);
     const privacyRule = 'Privacy-first: entry fee will be handled via confidential MPC, not plain SPL transfers.';
     const chipBundlePriceLamports = Math.round(0.1 * LAMPORTS_PER_SOL);
+
+    const flowStep = (() => {
+        if (!connected) return '1) Connect wallet';
+        if (!chipMint) return '2) Buy chips';
+        if (!entryQueued) return '3) Private Entry (pay + MPC)';
+        if (!onChainGamePda) return '4) Create game';
+        if (!onChainPlayerPda) return '5) Join game';
+        return '6) Enter table & start hand';
+    })();
     useEffect(() => {
         if (publicKey && !hostPublicKeyInput) {
             setHostPublicKeyInput(publicKey.toBase58());
@@ -513,6 +522,20 @@ export default function App() {
                     <p className="text-xs text-amber-200/80 mb-6">
                         {privacyRule}
                     </p>
+                    <div className="text-[11px] text-white/70 mb-4 space-y-1">
+                        <div className="font-semibold text-white/80">Quick Flow</div>
+                        <ol className="list-decimal list-inside space-y-0.5">
+                            <li>Select a table (buy-in)</li>
+                            <li>Buy chips (0.1 SOL → 5000 chips)</li>
+                            <li>Create game</li>
+                            <li>Private Entry (pay with chips + MPC proof)</li>
+                            <li>Join game</li>
+                            <li>Enter table & start hand</li>
+                        </ol>
+                    </div>
+                    <div className="mb-4 inline-flex items-center gap-2 px-3 py-2 rounded-full border border-neon-blue/30 bg-neon-blue/10 text-neon-blue text-[11px] animate-pulse">
+                        {flowStep}
+                    </div>
                     <div className="flex flex-col gap-3">
                         <WalletMultiButton className="!bg-neon-blue/20 !text-neon-blue !border !border-neon-blue/40 hover:!bg-neon-blue/30 !rounded-full !px-4 !py-2" />
                         <div className="flex flex-col gap-2 text-xs text-white/70">
@@ -634,6 +657,12 @@ export default function App() {
               <div className="flex flex-col drop-shadow-md">
                   <span className="text-[10px] text-white/60 font-display tracking-widest uppercase">Stage</span>
                   <span className="text-neon-blue font-display font-bold text-lg leading-tight">{gameState.stage}</span>
+              </div>
+          </div>
+
+          <div className="absolute top-28 left-1/2 -translate-x-1/2 pointer-events-none">
+              <div className="text-[11px] px-4 py-1 rounded-full bg-black/60 border border-white/10 text-white/80 animate-pulse">
+                  {flowStep}
               </div>
           </div>
 
