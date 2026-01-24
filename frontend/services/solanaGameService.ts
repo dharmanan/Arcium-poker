@@ -66,6 +66,29 @@ const IDL = {
         { name: 'amount', type: 'u64' },
         { name: 'action', type: { defined: { name: 'BetAction' } } }
       ]
+    },
+    {
+      name: 'queue_prove_entry_fee',
+      discriminator: [128, 236, 62, 30, 144, 193, 3, 115],
+      accounts: [
+        { name: 'payer', writable: true, signer: true },
+        { name: 'sign_pda_account', writable: true, signer: false },
+        { name: 'mxe_account', writable: false, signer: false },
+        { name: 'mempool_account', writable: true, signer: false },
+        { name: 'executing_pool', writable: true, signer: false },
+        { name: 'computation_account', writable: true, signer: false },
+        { name: 'comp_def_account', writable: false, signer: false },
+        { name: 'cluster_account', writable: true, signer: false },
+        { name: 'pool_account', writable: true, signer: false },
+        { name: 'clock_account', writable: true, signer: false },
+        { name: 'system_program', writable: false, signer: false },
+        { name: 'arcium_program', writable: false, signer: false },
+        { name: 'player_state', writable: true, signer: false }
+      ],
+      args: [
+        { name: 'computation_offset', type: 'u64' },
+        { name: 'client_pubkey', type: { array: ['u8', 32] } }
+      ]
     }
   ],
   types: [
