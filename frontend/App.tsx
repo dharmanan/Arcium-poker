@@ -57,6 +57,7 @@ export default function App() {
     const [seatedPlayers, setSeatedPlayers] = useState<number>(2);
     const [playersSeated, setPlayersSeated] = useState<boolean>(false);
     const [tableBuyIn, setTableBuyIn] = useState<number>(5000);
+    const [entryQueued, setEntryQueued] = useState<boolean>(false);
     const clientKeyRef = useRef<Uint8Array | null>(null);
     const [onChainGame, setOnChainGame] = useState<OnChainGame | null>(null);
     const [onChainPlayer, setOnChainPlayer] = useState<OnChainPlayerState | null>(null);
@@ -429,6 +430,7 @@ export default function App() {
             });
             setLastSignature(queueResult.signature);
             setEntryStatus('Entry proof queued. Wait for MPC confirmation.');
+            setEntryQueued(true);
         } catch (error) {
             const message = formatError(error);
             if (message.includes('ComputationDefinitionNotCompleted')) {
@@ -560,11 +562,24 @@ export default function App() {
                         </div>
                         <button
                             onClick={() => {
+                                const balanceNumber = Number(chipBalance) || 0;
+                                if (!connected || !publicKey) {
+                                    setLobbyStatus('Connect wallet first');
+                                    return;
+                                }
+                                if (!chipMint || balanceNumber < tableBuyIn) {
+                                    setLobbyStatus('Buy enough chips before entering');
+                                    return;
+                                }
+                                if (!entryQueued) {
+                                    setLobbyStatus('Complete Private Entry before entering');
+                                    return;
+                                }
                                 setInGame(true);
                                 setHandStarted(false);
                                 setGameState(initializeLobby());
                             }}
-                            className="w-full rounded-full bg-gradient-to-r from-neon-blue to-neon-pink text-black font-bold py-3 tracking-widest uppercase text-xs"
+                            className={`w-full rounded-full bg-gradient-to-r from-neon-blue to-neon-pink text-black font-bold py-3 tracking-widest uppercase text-xs ${entryQueued ? '' : 'opacity-60 cursor-not-allowed'}`}
                         >
                             Enter Table
                         </button>
