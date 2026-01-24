@@ -319,6 +319,11 @@ export const queueProveEntryFee = async (params: {
   const compDefAccount = getCompDefAccAddress(programId, compDefOffset);
   const clusterAccount = getClusterAccAddress(clusterOffset);
 
+  const compDefInfo = await connection.getAccountInfo(compDefAccount);
+  if (!compDefInfo) {
+    throw new Error('Computation definition not initialized. Run scripts/init-devnet.ts');
+  }
+
   const signature = await (program.methods as any)
     .queueProveEntryFee(computationOffset, Array.from(clientPubkey))
     .accounts({

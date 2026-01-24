@@ -57,7 +57,7 @@ export const initializeLobby = (): GameState => {
             id: 'player-3', 
             name: 'Glitch', 
             chips: 5000, 
-            avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?q=80&w=200&auto=format&fit=crop', // Smiling Guy
+            avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?q=80&w=200&auto=format&fit=crop', // Male Portrait
             position: 2, 
             isActive: false, 
             isFolded: false, 
@@ -68,36 +68,10 @@ export const initializeLobby = (): GameState => {
         },
         { 
             id: 'player-4', 
-            name: 'Whale', 
+            name: 'Nova', 
             chips: 5000, 
-            avatar: 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?q=80&w=200&auto=format&fit=crop', // Serious Guy
+            avatar: 'https://images.unsplash.com/photo-1544005313-94ddf0286df2?q=80&w=200&auto=format&fit=crop', // Female Portrait
             position: 3, 
-            isActive: false, 
-            isFolded: false, 
-            isDealer: false, 
-            isAllIn: false, 
-            currentBet: 0, 
-            cards: [] 
-        },
-        { 
-            id: 'player-5', 
-            name: 'Bot_9K', 
-            chips: 5000, 
-            avatar: 'https://images.unsplash.com/photo-1633332755192-727a05c4013d?q=80&w=200&auto=format&fit=crop', // Glasses Guy
-            position: 4, 
-            isActive: false, 
-            isFolded: false, 
-            isDealer: false, 
-            isAllIn: false, 
-            currentBet: 0, 
-            cards: [] 
-        },
-        { 
-            id: 'player-6', 
-            name: 'Dealer', 
-            chips: 5000, 
-            avatar: 'https://images.unsplash.com/photo-1544005313-94ddf0286df2?q=80&w=200&auto=format&fit=crop', // Serious Woman
-            position: 5, 
             isActive: false, 
             isFolded: false, 
             isDealer: true, 
@@ -121,7 +95,7 @@ export const initializeLobby = (): GameState => {
             isDealer: player.isDealer ?? false
         })),
         currentPlayerId: players[0]?.id ?? '',
-        dealerIndex: 5, // Starts at 5 so it moves to 0 next
+        dealerIndex: 3, // Starts at 3 so it moves to 0 next
         currentBet: 0,
         minRaise: BIG_BLIND,
         stage: 'preflop',

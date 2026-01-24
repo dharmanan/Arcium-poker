@@ -7,9 +7,9 @@ import { Volume2, Menu, Eye, EyeOff, RotateCcw, Sun, Moon, Wallet } from 'lucide
 import { playSound } from './utils/soundEffects';
 import { useAnchorWallet, useConnection, useWallet } from '@solana/wallet-adapter-react';
 import { WalletMultiButton } from '@solana/wallet-adapter-react-ui';
-import { PublicKey } from '@solana/web3.js';
+import { LAMPORTS_PER_SOL, PublicKey, SystemProgram, Transaction } from '@solana/web3.js';
 import { x25519 } from '@arcium-hq/client';
-import { fetchChipBalance, getOrCreateMint, mintChips } from './services/chipTokenService';
+import { fetchChipBalance, getOrCreateMint, mintChips, payEntryFee } from './services/chipTokenService';
 import {
     createGame,
     deriveGamePda,
@@ -56,11 +56,13 @@ export default function App() {
     const [lobbyStatus, setLobbyStatus] = useState<string>('');
     const [seatedPlayers, setSeatedPlayers] = useState<number>(2);
     const [playersSeated, setPlayersSeated] = useState<boolean>(false);
+    const [tableBuyIn, setTableBuyIn] = useState<number>(5000);
     const clientKeyRef = useRef<Uint8Array | null>(null);
     const [onChainGame, setOnChainGame] = useState<OnChainGame | null>(null);
     const [onChainPlayer, setOnChainPlayer] = useState<OnChainPlayerState | null>(null);
     const [buyInLamports, setBuyInLamports] = useState<number>(1_000_000);
     const privacyRule = 'Privacy-first: entry fee will be handled via confidential MPC, not plain SPL transfers.';
+    const chipBundlePriceLamports = Math.round(0.1 * LAMPORTS_PER_SOL);
     useEffect(() => {
         if (publicKey && !hostPublicKeyInput) {
             setHostPublicKeyInput(publicKey.toBase58());
@@ -323,11 +325,12 @@ export default function App() {
         }
 
         setGameState(prev => {
+            const heroChips = Number(chipBalance) || 0;
             const nextPlayers = prev.players.map((player, index) => {
                 const seated = index < seatedPlayers;
                 return {
                     ...player,
-                    chips: seated ? 5000 : 0,
+                    chips: seated ? (index === 0 ? heroChips : tableBuyIn) : 0,
                     isFolded: !seated,
                     isActive: false,
                     currentBet: 0,
@@ -396,6 +399,25 @@ export default function App() {
 
             setOnChainPlayerPda(playerStatePda);
 
+            const chipAmount = tableBuyIn;
+            const balanceNumber = Number(chipBalance) || 0;
+            if (chipAmount > 0 && balanceNumber < chipAmount) {
+                throw new Error('Insufficient chip balance for this table');
+            }
+
+            if (!chipMint) {
+                throw new Error('Mint chips first');
+            }
+
+            setEntryStatus('Paying entry fee with chips...');
+            await payEntryFee({
+                connection,
+                wallet,
+                mint: chipMint,
+                host: hostKey,
+                amount: chipAmount
+            });
+
             setEntryStatus('Queueing MPC entry proof...');
             const queueResult = await queueProveEntryFee({
                 connection,
@@ -408,7 +430,12 @@ export default function App() {
             setLastSignature(queueResult.signature);
             setEntryStatus('Entry proof queued. Wait for MPC confirmation.');
         } catch (error) {
-            setEntryStatus(formatError(error));
+            const message = formatError(error);
+            if (message.includes('ComputationDefinitionNotCompleted')) {
+                setEntryStatus('Computation definition not completed. Run scripts/init-devnet.ts');
+            } else {
+                setEntryStatus(message);
+            }
         }
     };
 
@@ -423,12 +450,27 @@ export default function App() {
             return;
         }
 
+        const hostKey = getHostPublicKey() ?? publicKey;
+        if (!hostKey) {
+            setChipStatus('Host public key is required');
+            return;
+        }
+
         try {
+            setChipStatus('Paying 0.1 SOL for 5000 chips...');
+            const paymentTx = new Transaction().add(SystemProgram.transfer({
+                fromPubkey: publicKey,
+                toPubkey: hostKey,
+                lamports: chipBundlePriceLamports
+            }));
+            const paymentSig = await wallet.sendTransaction(paymentTx, connection);
+            await connection.confirmTransaction(paymentSig, 'confirmed');
+
             setChipStatus('Preparing chip mint...');
             const mint = chipMint ?? (await getOrCreateMint(connection, wallet));
             setChipMint(mint);
             setChipStatus('Minting chips...');
-            const { signature } = await mintChips({ connection, wallet, mint, amount: 1_000 });
+            const { signature } = await mintChips({ connection, wallet, mint, amount: 5_000 });
             setLastSignature(signature);
             await refreshChipBalance(mint, publicKey);
             setChipStatus('Chips minted');
@@ -471,6 +513,51 @@ export default function App() {
                     </p>
                     <div className="flex flex-col gap-3">
                         <WalletMultiButton className="!bg-neon-blue/20 !text-neon-blue !border !border-neon-blue/40 hover:!bg-neon-blue/30 !rounded-full !px-4 !py-2" />
+                        <div className="flex flex-col gap-2 text-xs text-white/70">
+                            <div>Chip balance: {chipBalance}</div>
+                            <button
+                                onClick={() => void handleMintChips()}
+                                className="rounded-full bg-amber-500/20 text-amber-100 border border-amber-400/40 hover:bg-amber-500/30 px-4 py-2"
+                            >
+                                Buy 5000 chips (0.1 SOL)
+                            </button>
+                            {chipStatus && <div className="text-[10px] text-amber-200/80">{chipStatus}</div>}
+                        </div>
+                        <div className="flex flex-wrap gap-2 justify-center">
+                            {[2000, 5000, 10000, 25000].map((amount) => (
+                                <button
+                                    key={amount}
+                                    onClick={() => {
+                                        setTableBuyIn(amount);
+                                        setBuyInLamports(amount);
+                                    }}
+                                    className={`px-3 py-2 rounded-full text-[10px] font-bold tracking-widest uppercase border ${tableBuyIn === amount ? 'bg-neon-blue/20 text-neon-blue border-neon-blue/50' : 'bg-black/40 text-white/70 border-white/10 hover:bg-white/10'}`}
+                                >
+                                    {amount} chips
+                                </button>
+                            ))}
+                        </div>
+                        <div className="text-[10px] text-white/60">Selected table: {tableBuyIn} chips</div>
+                        <div className="flex flex-wrap gap-2 justify-center">
+                            <button
+                                onClick={() => void handleCreateGameOnChain()}
+                                className="px-4 py-2 rounded-full text-[10px] font-bold tracking-widest uppercase bg-neon-blue/20 text-neon-blue border border-neon-blue/40 hover:bg-neon-blue/30"
+                            >
+                                Create Game
+                            </button>
+                            <button
+                                onClick={() => void handlePrivateEntry()}
+                                className="px-4 py-2 rounded-full text-[10px] font-bold tracking-widest uppercase bg-purple-500/20 text-purple-200 border border-purple-400/40 hover:bg-purple-500/30"
+                            >
+                                Private Entry
+                            </button>
+                            <button
+                                onClick={() => void handleJoinGameOnChain()}
+                                className="px-4 py-2 rounded-full text-[10px] font-bold tracking-widest uppercase bg-emerald-500/20 text-emerald-200 border border-emerald-400/40 hover:bg-emerald-500/30"
+                            >
+                                Join Game
+                            </button>
+                        </div>
                         <button
                             onClick={() => {
                                 setInGame(true);

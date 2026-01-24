@@ -37,31 +37,21 @@ const SEAT_LAYOUT = [
         avatar: { bottom: '-5%', left: '50%', transform: 'translate(-50%, 0%) scale(1.1)', zIndex: 30 },
         chipStart: { top: '85%', left: '50%', scale: 1 } 
     },
-    // 1: Bottom Left
+    // 1: Right Center
     { 
-        avatar: { top: '70%', left: '0%', transform: 'translate(-100%, -50%) scale(0.9)', zIndex: 20 },
-        chipStart: { top: '65%', left: '15%', scale: 0.9 }
+        avatar: { top: '50%', right: '-2%', transform: 'translate(100%, -50%) scale(0.9)', zIndex: 20 },
+        chipStart: { top: '55%', left: '85%', scale: 0.9 }
     },
-    // 2: Top Left
+    // 2: Top Center
     { 
-        avatar: { top: '30%', left: '0%', transform: 'translate(-100%, -50%) scale(0.85)', zIndex: 10 },
-        chipStart: { top: '35%', left: '15%', scale: 0.85 }
+        avatar: { top: '-10%', left: '50%', transform: 'translate(-50%, -50%) scale(0.9)', zIndex: 20 },
+        chipStart: { top: '15%', left: '50%', scale: 0.9 }
     },
-    // 3: Top Center
+    // 3: Left Center
     { 
-        avatar: { top: '-10%', left: '50%', transform: 'translate(-50%, -50%) scale(0.8)', zIndex: 10 },
-        chipStart: { top: '15%', left: '50%', scale: 0.8 }
-    },
-    // 4: Top Right
-    { 
-        avatar: { top: '30%', right: '0%', transform: 'translate(100%, -50%) scale(0.85)', zIndex: 10 },
-        chipStart: { top: '35%', left: '85%', scale: 0.85 }
-    },
-    // 5: Bottom Right
-    { 
-        avatar: { top: '70%', right: '0%', transform: 'translate(100%, -50%) scale(0.9)', zIndex: 20 },
-        chipStart: { top: '65%', left: '85%', scale: 0.9 }
-    },
+        avatar: { top: '50%', left: '-2%', transform: 'translate(-100%, -50%) scale(0.9)', zIndex: 20 },
+        chipStart: { top: '55%', left: '15%', scale: 0.9 }
+    }
 ];
 
 export const PokerTable: React.FC<PokerTableProps> = ({ gameState, myPlayerId, showHeroCards }) => {
