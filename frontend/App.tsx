@@ -58,6 +58,12 @@ export default function App() {
     const [playersSeated, setPlayersSeated] = useState<boolean>(false);
     const [tableBuyIn, setTableBuyIn] = useState<number>(5000);
     const [entryQueued, setEntryQueued] = useState<boolean>(false);
+    const [txChipPurchase, setTxChipPurchase] = useState<string | null>(null);
+    const [txChipMint, setTxChipMint] = useState<string | null>(null);
+    const [txCreateGame, setTxCreateGame] = useState<string | null>(null);
+    const [txEntryPayment, setTxEntryPayment] = useState<string | null>(null);
+    const [txEntryQueue, setTxEntryQueue] = useState<string | null>(null);
+    const [txJoinGame, setTxJoinGame] = useState<string | null>(null);
     const clientKeyRef = useRef<Uint8Array | null>(null);
     const [onChainGame, setOnChainGame] = useState<OnChainGame | null>(null);
     const [onChainPlayer, setOnChainPlayer] = useState<OnChainPlayerState | null>(null);
@@ -68,8 +74,8 @@ export default function App() {
     const flowStep = (() => {
         if (!connected) return '1) Connect wallet';
         if (!chipMint) return '2) Buy chips';
-        if (!entryQueued) return '3) Private Entry (pay + MPC)';
-        if (!onChainGamePda) return '4) Create game';
+        if (!onChainGamePda) return '3) Create game';
+        if (!entryQueued) return '4) Private Entry (pay + MPC)';
         if (!onChainPlayerPda) return '5) Join game';
         return '6) Enter table & start hand';
     })();
@@ -204,6 +210,7 @@ export default function App() {
             setOnChainGamePda(result.gamePda);
             setOnChainPlayerPda(result.playerStatePda);
             setLastSignature(result.signature);
+            setTxCreateGame(result.signature);
             setOnChainStatus('Game created on-chain');
             await refreshOnChainState(result.gamePda, result.playerStatePda);
         } catch (error) {
@@ -241,6 +248,7 @@ export default function App() {
             });
             setOnChainPlayerPda(result.playerStatePda);
             setLastSignature(result.signature);
+            setTxJoinGame(result.signature);
             setOnChainStatus('Joined on-chain game');
             await refreshOnChainState(gamePda, result.playerStatePda);
         } catch (error) {
@@ -420,13 +428,14 @@ export default function App() {
             }
 
             setEntryStatus('Paying entry fee with chips...');
-            await payEntryFee({
+            const payment = await payEntryFee({
                 connection,
                 wallet,
                 mint: chipMint,
                 host: hostKey,
                 amount: chipAmount
             });
+            setTxEntryPayment(payment.signature);
 
             setEntryStatus('Queueing MPC entry proof...');
             const queueResult = await queueProveEntryFee({
@@ -438,6 +447,7 @@ export default function App() {
                 clientPubkey: clientKeyRef.current
             });
             setLastSignature(queueResult.signature);
+            setTxEntryQueue(queueResult.signature);
             setEntryStatus('Entry proof queued. Wait for MPC confirmation.');
             setEntryQueued(true);
         } catch (error) {
@@ -476,6 +486,7 @@ export default function App() {
             }));
             const paymentSig = await wallet.sendTransaction(paymentTx, connection);
             await connection.confirmTransaction(paymentSig, 'confirmed');
+            setTxChipPurchase(paymentSig);
 
             setChipStatus('Preparing chip mint...');
             const mint = chipMint ?? (await getOrCreateMint(connection, wallet));
@@ -483,6 +494,7 @@ export default function App() {
             setChipStatus('Minting chips...');
             const { signature } = await mintChips({ connection, wallet, mint, amount: 5_000 });
             setLastSignature(signature);
+            setTxChipMint(signature);
             await refreshChipBalance(mint, publicKey);
             setChipStatus('Chips minted');
         } catch (error) {
@@ -535,6 +547,27 @@ export default function App() {
                     </div>
                     <div className="mb-4 inline-flex items-center gap-2 px-3 py-2 rounded-full border border-neon-blue/30 bg-neon-blue/10 text-neon-blue text-[11px] animate-pulse">
                         {flowStep}
+                    </div>
+                    <div className="mb-4 text-[11px] text-white/70 space-y-1">
+                        <div className="font-semibold text-white/80">Step Status</div>
+                        <div>Chip purchase: {txChipPurchase ? 'done' : 'pending'} {txChipPurchase && (
+                            <a className="ml-2 text-neon-blue/80 hover:text-neon-blue" href={`https://explorer.solana.com/tx/${txChipPurchase}?cluster=${cluster ?? 'devnet'}`} target="_blank" rel="noreferrer">view</a>
+                        )}</div>
+                        <div>Chip mint: {txChipMint ? 'done' : 'pending'} {txChipMint && (
+                            <a className="ml-2 text-neon-blue/80 hover:text-neon-blue" href={`https://explorer.solana.com/tx/${txChipMint}?cluster=${cluster ?? 'devnet'}`} target="_blank" rel="noreferrer">view</a>
+                        )}</div>
+                        <div>Create game: {txCreateGame ? 'done' : 'pending'} {txCreateGame && (
+                            <a className="ml-2 text-neon-blue/80 hover:text-neon-blue" href={`https://explorer.solana.com/tx/${txCreateGame}?cluster=${cluster ?? 'devnet'}`} target="_blank" rel="noreferrer">view</a>
+                        )}</div>
+                        <div>Entry payment: {txEntryPayment ? 'done' : 'pending'} {txEntryPayment && (
+                            <a className="ml-2 text-neon-blue/80 hover:text-neon-blue" href={`https://explorer.solana.com/tx/${txEntryPayment}?cluster=${cluster ?? 'devnet'}`} target="_blank" rel="noreferrer">view</a>
+                        )}</div>
+                        <div>MPC queued: {txEntryQueue ? 'done' : 'pending'} {txEntryQueue && (
+                            <a className="ml-2 text-neon-blue/80 hover:text-neon-blue" href={`https://explorer.solana.com/tx/${txEntryQueue}?cluster=${cluster ?? 'devnet'}`} target="_blank" rel="noreferrer">view</a>
+                        )}</div>
+                        <div>Join game: {txJoinGame ? 'done' : 'pending'} {txJoinGame && (
+                            <a className="ml-2 text-neon-blue/80 hover:text-neon-blue" href={`https://explorer.solana.com/tx/${txJoinGame}?cluster=${cluster ?? 'devnet'}`} target="_blank" rel="noreferrer">view</a>
+                        )}</div>
                     </div>
                     <div className="flex flex-col gap-3">
                         <WalletMultiButton className="!bg-neon-blue/20 !text-neon-blue !border !border-neon-blue/40 hover:!bg-neon-blue/30 !rounded-full !px-4 !py-2" />
@@ -663,6 +696,18 @@ export default function App() {
           <div className="absolute top-28 left-1/2 -translate-x-1/2 pointer-events-none">
               <div className="text-[11px] px-4 py-1 rounded-full bg-black/60 border border-white/10 text-white/80 animate-pulse">
                   {flowStep}
+              </div>
+          </div>
+
+          <div className="absolute top-28 right-6 pointer-events-none hidden md:block">
+              <div className="text-[10px] px-3 py-2 rounded-xl bg-black/60 border border-white/10 text-white/70 space-y-1">
+                  <div className="font-semibold text-white/80">Tx Status</div>
+                  <div>Buy: {txChipPurchase ? 'ok' : '--'}</div>
+                  <div>Mint: {txChipMint ? 'ok' : '--'}</div>
+                  <div>Create: {txCreateGame ? 'ok' : '--'}</div>
+                  <div>Entry pay: {txEntryPayment ? 'ok' : '--'}</div>
+                  <div>MPC: {txEntryQueue ? 'ok' : '--'}</div>
+                  <div>Join: {txJoinGame ? 'ok' : '--'}</div>
               </div>
           </div>
 
@@ -925,4 +970,6 @@ export default function App() {
       )}
     </div>
   );
+}
+
 }
