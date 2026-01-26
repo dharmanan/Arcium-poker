@@ -4,7 +4,7 @@
 January 23, 2026
 
 ## Program Information
-- **Program ID:** `FWDcJPGqsYyAcU9ic2CX8ndwhYoys24bVUeHTNNNHaYA`
+- **Program ID:** `3JPRmpPsWuCAb6KiudBaPG2o5t7duJ55gobsEgK1WDZa`
 - **Cluster Offset:** `456` (v0.6.3 - recommended)
 - **Recovery Set Size:** `4`
 
@@ -22,7 +22,7 @@ January 23, 2026
 3. `prove_entry_fee` - Entry fee verification
 
 ## Explorer Links
-- Program: https://explorer.solana.com/address/FWDcJPGqsYyAcU9ic2CX8ndwhYoys24bVUeHTNNNHaYA?cluster=devnet
+- Program: https://explorer.solana.com/address/3JPRmpPsWuCAb6KiudBaPG2o5t7duJ55gobsEgK1WDZa?cluster=devnet
 
 ---
 
@@ -72,7 +72,7 @@ The frontend `.env` file is already configured:
 ```
 VITE_SOLANA_RPC_URL=https://api.devnet.solana.com
 VITE_SOLANA_CLUSTER=devnet
-VITE_PROGRAM_ID=FWDcJPGqsYyAcU9ic2CX8ndwhYoys24bVUeHTNNNHaYA
+VITE_PROGRAM_ID=3JPRmpPsWuCAb6KiudBaPG2o5t7duJ55gobsEgK1WDZa
 VITE_ARCIUM_CLUSTER_OFFSET=456
 ```
 

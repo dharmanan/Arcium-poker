@@ -29,9 +29,9 @@ arcium test
 ## Devnet Deployment
 
 ### Current Deployment
-- **Program ID:** `FWDcJPGqsYyAcU9ic2CX8ndwhYoys24bVUeHTNNNHaYA`
+- **Program ID:** `3JPRmpPsWuCAb6KiudBaPG2o5t7duJ55gobsEgK1WDZa`
 - **Cluster Offset:** `456` (Arcium v0.6.3)
-- **Explorer:** https://explorer.solana.com/address/FWDcJPGqsYyAcU9ic2CX8ndwhYoys24bVUeHTNNNHaYA?cluster=devnet
+- **Explorer:** https://explorer.solana.com/address/3JPRmpPsWuCAb6KiudBaPG2o5t7duJ55gobsEgK1WDZa?cluster=devnet
 
 ### Deploy Command
 ```bash
@@ -109,6 +109,55 @@ arcium deploy --cluster-offset 456 --recovery-set-size 4 --keypair-path .keys/de
 arcium deploy --cluster-offset 456 --recovery-set-size 4 --keypair-path .keys/devnet.json -u d --skip-init
 ```
 
+### 🚨 CRITICAL: MXE Keys Finalization
+
+After `arcium deploy`, MPC will NOT work until MXE keys are finalized!
+
+**Step 1: Check MXE key status**
+```bash
+arcium mxe-keys -u devnet <PROGRAM_ID>
+```
+
+Possible outputs:
+| Status | Meaning |
+|--------|---------|
+| `Pending confirmations: 0/2` | Keygen not started - run `requeue-mxe-keygen` |
+| `Pending confirmations: 1/2` | Waiting for cluster nodes |
+| `Pending confirmations: 2/2` | Ready to finalize! |
+| Shows x25519, ed25519, elgamal keys | ✅ Already finalized |
+
+**Step 2: If 0/2, queue the keygen**
+```bash
+arcium requeue-mxe-keygen \
+  -u devnet \
+  -o 456 \
+  -k .keys/devnet.json \
+  <PROGRAM_ID>
+```
+
+**Step 3: Wait and check until 2/2**
+```bash
+# Check every 30 seconds
+arcium mxe-keys -u devnet <PROGRAM_ID>
+```
+
+**Step 4: Finalize the keys (REQUIRED!)**
+```bash
+arcium finalize-mxe-keys \
+  -u devnet \
+  -o 456 \
+  -k .keys/devnet.json \
+  <PROGRAM_ID>
+```
+
+**Step 5: Verify keys are set**
+```bash
+arcium mxe-keys -u devnet <PROGRAM_ID>
+# Should show: x25519_pubkey, ed25519_verifying_key, elgamal_pubkey
+```
+
+> ⚠️ **Without finalization, all MPC operations will fail with `MxeKeysNotSet` error!**
+
 ---
 
 ## Circuits (Confidential Instructions)
@@ -138,7 +187,7 @@ Environment variables (`.env`):
 ```
 VITE_SOLANA_RPC_URL=https://api.devnet.solana.com
 VITE_SOLANA_CLUSTER=devnet
-VITE_PROGRAM_ID=FWDcJPGqsYyAcU9ic2CX8ndwhYoys24bVUeHTNNNHaYA
+VITE_PROGRAM_ID=3JPRmpPsWuCAb6KiudBaPG2o5t7duJ55gobsEgK1WDZa
 VITE_ARCIUM_CLUSTER_OFFSET=456
 ```
 

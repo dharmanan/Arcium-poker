@@ -41,17 +41,13 @@ export const PlayingCard: React.FC<PlayingCardProps> = ({
         className={`relative w-full h-full preserve-3d`}
         initial={false}
         animate={{ 
-          rotateY: faceUp ? 0 : 180,
-          scale: faceUp ? [1, 1.15] : 1, // "Pop" effect when revealed
-          z: faceUp ? 1 : 0 // Slight z-lift
+          rotateY: faceUp ? 0 : 180
         }}
         transition={{ 
           type: 'spring', 
           stiffness: 260, 
           damping: 20,
-          mass: 0.8,
-          repeat: faceUp ? 1 : 0,
-          repeatType: 'mirror'
+          mass: 0.8
         }}
       >
         {/* Front of Card (Paper Texture) */}

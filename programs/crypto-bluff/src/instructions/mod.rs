@@ -21,7 +21,7 @@ pub fn create_game(ctx: Context<CreateGame>, game_id: u64, _buy_in: u64) -> Resu
     player_state.game = game.key();
     player_state.player = ctx.accounts.host.key();
     player_state.hand = Vec::new();
-    player_state.chips = 0;
+    player_state.chips = _buy_in;
     player_state.current_bet = 0;
     player_state.has_folded = false;
     player_state.entry_paid = true;
@@ -44,6 +44,31 @@ pub fn init_player_state(ctx: Context<InitPlayerState>) -> Result<()> {
     Ok(())
 }
 
+pub fn devnet_bypass_entry_fee(ctx: Context<DevnetBypassEntryFee>) -> Result<()> {
+    let player_state = &mut ctx.accounts.player_state;
+    player_state.entry_paid = true;
+    Ok(())
+}
+
+pub fn devnet_bypass_shuffle_and_deal(ctx: Context<DevnetBypassShuffleAndDeal>) -> Result<()> {
+    let game = &mut ctx.accounts.game;
+    if game.status == GameStatus::Shuffling || game.status == GameStatus::Dealing {
+        game.status = GameStatus::PreFlop;
+        if game.current_player_index as usize >= game.players.len() {
+            game.current_player_index = 0;
+        }
+    }
+    Ok(())
+}
+
+pub fn devnet_sync_chips(ctx: Context<DevnetSyncChips>, amount: u64) -> Result<()> {
+    let player_state = &mut ctx.accounts.player_state;
+    if player_state.chips < amount {
+        player_state.chips = amount;
+    }
+    Ok(())
+}
+
 pub fn join_game(ctx: Context<JoinGame>, buy_in: u64) -> Result<()> {
     let game = &mut ctx.accounts.game;
     require!(game.status == GameStatus::WaitingForPlayers, ErrorCode::GameAlreadyStarted);
@@ -52,7 +77,8 @@ pub fn join_game(ctx: Context<JoinGame>, buy_in: u64) -> Result<()> {
     require!(!game.players.contains(&ctx.accounts.player.key()), ErrorCode::InvalidGameState);
 
     game.players.push(ctx.accounts.player.key());
-    let _ = buy_in; // Privacy-first: buy_in handled via MPC in a future step.
+    let player_state = &mut ctx.accounts.player_state;
+    player_state.chips = player_state.chips.saturating_add(buy_in);
 
     Ok(())
 }
@@ -61,6 +87,46 @@ pub fn start_game(ctx: Context<StartGame>) -> Result<()> {
     let game = &mut ctx.accounts.game;
     require!(game.players.len() >= 2, ErrorCode::NotEnoughPlayers);
     require!(game.status == GameStatus::WaitingForPlayers, ErrorCode::InvalidGameState);
+
+    // Apply blinds before dealing
+    let small_blind: u64 = 50;
+    let big_blind: u64 = 100;
+    let players = game.players.clone();
+    let player_count = players.len();
+
+    if player_count > 0 {
+        let small_idx = (game.dealer_index as usize + 1) % player_count;
+        let big_idx = (game.dealer_index as usize + 2) % player_count;
+        let mut pot_add = 0u64;
+
+        for acc in ctx.remaining_accounts.iter() {
+            let data = acc.try_borrow_data()?;
+            let mut player_state = PlayerState::try_deserialize(&mut data.as_ref())?;
+            if player_state.game != game.key() {
+                continue;
+            }
+            if player_state.player == players[small_idx] {
+                let paid = player_state.chips.min(small_blind);
+                player_state.chips = player_state.chips.saturating_sub(paid);
+                player_state.current_bet = player_state.current_bet.saturating_add(paid);
+                pot_add = pot_add.saturating_add(paid);
+            } else if player_state.player == players[big_idx] {
+                let paid = player_state.chips.min(big_blind);
+                player_state.chips = player_state.chips.saturating_sub(paid);
+                player_state.current_bet = player_state.current_bet.saturating_add(paid);
+                pot_add = pot_add.saturating_add(paid);
+            }
+
+            drop(data);
+            let mut data_mut = acc.try_borrow_mut_data()?;
+            let mut cursor = std::io::Cursor::new(data_mut.as_mut());
+            player_state.try_serialize(&mut cursor)?;
+        }
+
+        game.current_bet = big_blind;
+        game.pot = game.pot.saturating_add(pot_add);
+        game.current_player_index = ((big_idx + 1) % player_count) as u8;
+    }
 
     game.status = GameStatus::Dealing;
 
@@ -91,6 +157,76 @@ pub fn bet(ctx: Context<Bet>, amount: u64, action: BetAction) -> Result<()> {
             player_state.current_bet = game.current_bet;
             game.pot = game.pot.saturating_add(amount);
         }
+    }
+
+    let players_len = game.players.len();
+    if players_len > 0 {
+        let next_index = (game.current_player_index as usize + 1) % players_len;
+        game.current_player_index = next_index as u8;
+    }
+
+    let mut other_states: Vec<(AccountInfo, PlayerState)> = Vec::new();
+    for acc in ctx.remaining_accounts.iter() {
+        let data = acc.try_borrow_data()?;
+        if let Ok(state) = PlayerState::try_deserialize(&mut data.as_ref()) {
+            if state.game == game.key() {
+                other_states.push((acc.clone(), state));
+            }
+        }
+    }
+
+    let mut all_matched = true;
+    let mut any_active = false;
+    if !player_state.has_folded {
+        any_active = true;
+        if player_state.current_bet != game.current_bet {
+            all_matched = false;
+        }
+    }
+    for (_, state) in other_states.iter() {
+        if state.has_folded {
+            continue;
+        }
+        any_active = true;
+        if state.current_bet != game.current_bet {
+            all_matched = false;
+        }
+    }
+
+    if any_active && all_matched && players_len > 0 {
+        let dealer_index = game.dealer_index as usize;
+        let first_to_act = match game.status {
+            GameStatus::PreFlop => (dealer_index + 3) % players_len,
+            GameStatus::Flop | GameStatus::Turn | GameStatus::River => (dealer_index + 1) % players_len,
+            _ => (dealer_index + 1) % players_len,
+        } as u8;
+
+        if game.current_player_index != first_to_act {
+            return Ok(());
+        }
+
+        game.current_bet = 0;
+        player_state.current_bet = 0;
+        for (acc, mut state) in other_states.into_iter() {
+            state.current_bet = 0;
+            let mut data_mut = acc.try_borrow_mut_data()?;
+            let mut cursor = std::io::Cursor::new(data_mut.as_mut());
+            state.try_serialize(&mut cursor)?;
+        }
+
+        game.status = match &game.status {
+            GameStatus::PreFlop => GameStatus::Flop,
+            GameStatus::Flop => GameStatus::Turn,
+            GameStatus::Turn => GameStatus::River,
+            GameStatus::River => GameStatus::Showdown,
+            other => other.clone(),
+        };
+
+        game.current_player_index = match game.status {
+            GameStatus::Flop | GameStatus::Turn | GameStatus::River => ((dealer_index + 1) % players_len) as u8,
+            GameStatus::Showdown => game.current_player_index,
+            _ => ((dealer_index + 3) % players_len) as u8,
+        };
     }
 
     Ok(())
@@ -159,6 +295,45 @@ pub struct InitPlayerState<'info> {
     )]
     pub player_state: Account<'info, PlayerState>,
     pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct DevnetBypassEntryFee<'info> {
+    pub host: Signer<'info>,
+    pub player: SystemAccount<'info>,
+    #[account(mut, has_one = host)]
+    pub game: Account<'info, Game>,
+    #[account(
+        mut,
+        has_one = player,
+        has_one = game,
+        seeds = [b"player_state", game.key().as_ref(), player.key().as_ref()],
+        bump
+    )]
+    pub player_state: Account<'info, PlayerState>,
+}
+
+#[derive(Accounts)]
+pub struct DevnetBypassShuffleAndDeal<'info> {
+    pub host: Signer<'info>,
+    #[account(mut, has_one = host)]
+    pub game: Account<'info, Game>,
+}
+
+#[derive(Accounts)]
+pub struct DevnetSyncChips<'info> {
+    pub host: Signer<'info>,
+    pub player: SystemAccount<'info>,
+    #[account(mut, has_one = host)]
+    pub game: Account<'info, Game>,
+    #[account(
+        mut,
+        has_one = player,
+        has_one = game,
+        seeds = [b"player_state", game.key().as_ref(), player.key().as_ref()],
+        bump
+    )]
+    pub player_state: Account<'info, PlayerState>,
 }
 
 #[derive(Accounts)]

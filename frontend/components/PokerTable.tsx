@@ -58,6 +58,7 @@ export const PokerTable: React.FC<PokerTableProps> = ({ gameState, myPlayerId, s
   const visualPlayers = getRotatedPlayers(gameState.players, myPlayerId);
   const [flyingChips, setFlyingChips] = useState<FlyingChip[]>([]);
   const prevBets = useRef<Record<string, number>>({});
+    const encryptedCommunityCards = Math.max(0, Math.min(5, gameState.encryptedCommunityCards ?? 0));
 
   // Detect pot collection (Round End or Bet Collection)
   useEffect(() => {
@@ -162,8 +163,17 @@ export const PokerTable: React.FC<PokerTableProps> = ({ gameState, myPlayerId, s
                               </motion.div>
                           ))}
                       </AnimatePresence>
+                      {/* Encrypted community cards (face down) */}
+                      {Array.from({ length: Math.max(0, Math.min(5 - gameState.communityCards.length, encryptedCommunityCards)) }).map((_, i) => (
+                          <PlayingCard
+                              key={`encrypted-${i}`}
+                              faceUp={false}
+                              size="md"
+                              className="opacity-90"
+                          />
+                      ))}
                       {/* Placeholders */}
-                      {Array.from({length: 5 - gameState.communityCards.length}).map((_, i) => (
+                      {Array.from({length: Math.max(0, 5 - gameState.communityCards.length - encryptedCommunityCards)}).map((_, i) => (
                           <div key={`placeholder-${i}`} className="w-20 h-28 rounded-lg border-2 border-[#ffffff10] bg-[#00000010]" />
                       ))}
                   </div>

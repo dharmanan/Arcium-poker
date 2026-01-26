@@ -1,3 +1,8 @@
+# Sensitive keys
+.keys/
+**/*keypair*.json
+**/*-keypair*.json
+**/devnet.json
 .anchor
 .DS_Store
 target
@@ -11,3 +16,4 @@ encrypted-ixs/src/main.rs
 artifacts/
 .env
 .keys/
+bot.env

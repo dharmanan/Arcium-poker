@@ -74,18 +74,20 @@ export const getOrCreateAta = async (params: {
   wallet: WalletContextState;
   mint: PublicKey;
   owner: PublicKey;
+  allowOwnerOffCurve?: boolean;
 }) => {
-  const { connection, wallet, mint, owner } = params;
+  const { connection, wallet, mint, owner, allowOwnerOffCurve } = params;
   if (!wallet.publicKey) {
     throw new Error('Wallet not connected');
   }
 
+  const offCurve = allowOwnerOffCurve ?? !PublicKey.isOnCurve(owner.toBytes());
   const ata = await Token.getAssociatedTokenAddress(
     ASSOCIATED_TOKEN_PROGRAM_ID,
     TOKEN_PROGRAM_ID,
     mint,
     owner,
-    false
+    offCurve
   );
   const info = await connection.getAccountInfo(ata);
   if (!info) {
@@ -146,7 +148,40 @@ export const payEntryFee = async (params: {
   }
 
   const payerAta = await getOrCreateAta({ connection, wallet, mint, owner: wallet.publicKey });
-  const hostAta = await getOrCreateAta({ connection, wallet, mint, owner: host });
+  const hostAta = await getOrCreateAta({ connection, wallet, mint, owner: host, allowOwnerOffCurve: true });
+
+  const transaction = new Transaction();
+  transaction.add(Token.createTransferInstruction(
+    TOKEN_PROGRAM_ID,
+    payerAta,
+    hostAta,
+    wallet.publicKey,
+    [],
+    amount
+  ));
+  const signature = await sendAndConfirm(connection, wallet, transaction);
+
+  return { signature, payerAta, hostAta };
+};
+
+export const payBetChips = async (params: {
+  connection: Parameters<WalletContextState['sendTransaction']>[1];
+  wallet: WalletContextState;
+  mint: PublicKey;
+  host: PublicKey;
+  amount: number;
+}) => {
+  const { connection, wallet, mint, host, amount } = params;
+  if (!wallet.publicKey) {
+    throw new Error('Wallet not connected');
+  }
+
+  if (amount <= 0) {
+    return { signature: '' };
+  }
+
+  const payerAta = await getOrCreateAta({ connection, wallet, mint, owner: wallet.publicKey });
+  const hostAta = await getOrCreateAta({ connection, wallet, mint, owner: host, allowOwnerOffCurve: true });
 
   const transaction = new Transaction();
   transaction.add(Token.createTransferInstruction(

@@ -85,6 +85,7 @@ export const initializeLobby = (): GameState => {
         id: 'game-1',
         pot: 0,
         communityCards: [],
+        encryptedCommunityCards: 0,
         players: players.map(player => ({
             ...player,
             cards: [],
@@ -163,6 +164,7 @@ export const startNewHand = (prev: GameState): GameState => {
         deck,
         players,
         communityCards: [],
+        encryptedCommunityCards: 0,
         pot,
         dealerIndex: dealerIdx,
         currentPlayerId: players[currentIdx].id,
@@ -274,9 +276,16 @@ export const handlePlayerAction = (state: GameState, playerId: string, action: B
     }
 };
 
+export const runItOutStep = (state: GameState): GameState => {
+    return advanceStreet(state);
+};
+
 const advanceStreet = (state: GameState): GameState => {
     let newState = { ...state };
     const { stage, deck } = newState;
+
+    // Clear active flags before picking next player
+    newState.players.forEach(p => p.isActive = false);
 
     // Reset Bets for new round
     newState.players.forEach(p => p.currentBet = 0);
@@ -311,12 +320,9 @@ const advanceStreet = (state: GameState): GameState => {
         newState.players[startIdx].isActive = true;
         newState.currentPlayerId = newState.players[startIdx].id;
     } else {
-        // Auto-run to showdown if everyone all in
-        // Recursive call? Better to return state and let App effect handle it
+        // Everyone is all-in (or folded): pause actions and let the UI "run it out"
         newState.currentPlayerId = ''; // No one acts
-        // In a real app we'd trigger a 'run it out' animation
-        // We will just force next stage here immediately if all in
-        if (stage !== 'showdown') return advanceStreet(newState); 
+        newState.lastAction = newState.lastAction || 'All-in: running it out...';
     }
 
     return newState;
@@ -334,6 +340,19 @@ const resolveShowdown = (state: GameState, earlyWin: boolean = false): GameState
         newState.winners = [winner.id];
         newState.lastAction = `${winner.name} wins ${newState.pot} (Others Folded)`;
         newState.pot = 0;
+        newState.currentPlayerId = '';
+        return newState;
+    }
+
+    const hasCompleteHands = activePlayers.every((player) =>
+        Array.isArray(player.cards)
+        && player.cards.length === 2
+        && player.cards.every((card) => Boolean(card))
+    );
+    const hasCommunityCards = newState.communityCards.length === 5;
+
+    if (!hasCompleteHands || !hasCommunityCards) {
+        newState.lastAction = 'Waiting for MPC reveal';
         newState.currentPlayerId = '';
         return newState;
     }

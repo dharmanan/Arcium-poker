@@ -20,4 +20,8 @@ pub enum ErrorCode {
     AbortedComputation,
     #[msg("Entry fee not paid")]
     EntryFeeNotPaid,
+    #[msg("Missing player state accounts")]
+    MissingPlayerStateAccounts,
+    #[msg("Not player's turn")]
+    NotPlayersTurn,
 }

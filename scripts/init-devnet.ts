@@ -12,16 +12,16 @@ import {
 import * as fs from "fs";
 import * as path from "path";
 
-// Program ID from the deployed contract
-const PROGRAM_ID = new PublicKey("FWDcJPGqsYyAcU9ic2CX8ndwhYoys24bVUeHTNNNHaYA");
+// Program ID from the deployed contract (devnet)
+const PROGRAM_ID = new PublicKey("3JPRmpPsWuCAb6KiudBaPG2o5t7duJ55gobsEgK1WDZa");
 
 // Devnet cluster offset (v0.6.3 - recommended)
 const CLUSTER_OFFSET = 456;
 
 // Circuit names matching the encrypted-ixs folder
 const CIRCUITS = [
-  "shuffle_and_deal_cards",
-  "evaluate_hand",
+  "shuffle_and_deal_cards_v3",
+  "evaluate_hand_v2",
   "prove_entry_fee",
 ];
 

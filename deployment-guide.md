@@ -8,9 +8,9 @@
 ✅ **Use devnet**.
 
 ## Current Deployment
-- **Program ID:** `FWDcJPGqsYyAcU9ic2CX8ndwhYoys24bVUeHTNNNHaYA`
+- **Program ID:** `3JPRmpPsWuCAb6KiudBaPG2o5t7duJ55gobsEgK1WDZa`
 - **Cluster Offset:** `456` (Arcium v0.6.3)
-- **Explorer:** https://explorer.solana.com/address/FWDcJPGqsYyAcU9ic2CX8ndwhYoys24bVUeHTNNNHaYA?cluster=devnet
+- **Explorer:** https://explorer.solana.com/address/3JPRmpPsWuCAb6KiudBaPG2o5t7duJ55gobsEgK1WDZa?cluster=devnet
 
 ## Phase 1: Solana CLI Setup
 ```bash
@@ -87,7 +87,7 @@ npx ts-node scripts/init-devnet.ts
 cat > frontend/.env << EOF
 VITE_SOLANA_RPC_URL=https://api.devnet.solana.com
 VITE_SOLANA_CLUSTER=devnet
-VITE_PROGRAM_ID=FWDcJPGqsYyAcU9ic2CX8ndwhYoys24bVUeHTNNNHaYA
+VITE_PROGRAM_ID=3JPRmpPsWuCAb6KiudBaPG2o5t7duJ55gobsEgK1WDZa
 VITE_ARCIUM_CLUSTER_OFFSET=456
 EOF
 
@@ -118,6 +118,56 @@ arcium deploy \
 If deployment fails midway:
 - Program deployed but MXE init failed: Add `--skip-deploy`
 - MXE init succeeded but program failed: Add `--skip-init`
+
+### 🚨 CRITICAL: MXE Keys Finalization
+
+**This is the most commonly missed step!** After `arcium deploy`, MPC will NOT work until MXE keys are finalized.
+
+#### MXE Lifecycle
+```
+1. arcium deploy        → Program deploy + MXE account init + keygen queued
+2. Cluster nodes        → Keygen computation (0/2 → 1/2 → 2/2)
+3. finalize-mxe-keys    → Activate the keys ← OFTEN FORGOTTEN!
+4. MPC ready            → MPC operations now work
+```
+
+#### Check MXE Key Status
+```bash
+arcium mxe-keys -u devnet <PROGRAM_ID>
+```
+
+| Output | Action Needed |
+|--------|---------------|
+| `Pending confirmations: 0/2` | Run `requeue-mxe-keygen` |
+| `Pending confirmations: 1/2` | Wait for cluster nodes |
+| `Pending confirmations: 2/2` | Run `finalize-mxe-keys` NOW! |
+| Shows x25519, ed25519, elgamal | ✅ Done! |
+
+#### If Stuck at 0/2
+```bash
+arcium requeue-mxe-keygen \
+  -u devnet \
+  -o 456 \
+  -k .keys/devnet.json \
+  <PROGRAM_ID>
+```
+
+#### Finalize Keys (REQUIRED!)
+```bash
+arcium finalize-mxe-keys \
+  -u devnet \
+  -o 456 \
+  -k .keys/devnet.json \
+  <PROGRAM_ID>
+```
+
+#### Verify
+```bash
+arcium mxe-keys -u devnet <PROGRAM_ID>
+# Must show: x25519_pubkey, ed25519_verifying_key, elgamal_pubkey
+```
+
+> ⚠️ **Without finalization, ALL MPC operations fail with `MxeKeysNotSet` error!**
 
 ## Submission Checklist
 - Public GitHub repo
@@ -274,11 +324,11 @@ arcium deploy --network devnet
 
 ```bash
 # Output (örnek):
-# Program Id: FWDcJPGqsYyAcU9ic2CX8ndwhYoys24bVUeHTNNNHaYA
+# Program Id: 3JPRmpPsWuCAb6KiudBaPG2o5t7duJ55gobsEgK1WDZa
 # Transaction signature: 5tY...3pQ
 
 # Program ID'ni kaydet (önemli!)
-export PROGRAM_ID=FWDcJPGqsYyAcU9ic2CX8ndwhYoys24bVUeHTNNNHaYA
+export PROGRAM_ID=3JPRmpPsWuCAb6KiudBaPG2o5t7duJ55gobsEgK1WDZa
 ```
 
 ### Faz 6: MXE (Arcium) Setup
@@ -379,10 +429,10 @@ Privacy-preserving poker game built with Arcium on Solana.
 https://blofchain.vercel.app
 
 ## 🔗 Devnet Deployment
-- Program ID: `FWDcJPGqsYyAcU9ic2CX8ndwhYoys24bVUeHTNNNHaYA`
+- Program ID: `3JPRmpPsWuCAb6KiudBaPG2o5t7duJ55gobsEgK1WDZa`
 - Cluster Offset: `456` (Arcium v0.6.3)
 - Network: Solana Devnet
-- Explorer: https://explorer.solana.com/address/FWDcJPGqsYyAcU9ic2CX8ndwhYoys24bVUeHTNNNHaYA?cluster=devnet
+- Explorer: https://explorer.solana.com/address/3JPRmpPsWuCAb6KiudBaPG2o5t7duJ55gobsEgK1WDZa?cluster=devnet
 
 ## 🚀 Setup
 
@@ -489,7 +539,7 @@ Built with Arcium on Solana Devnet."
 
 **Explorer Screenshot**:
 
-1. Go to: https://explorer.solana.com/address/FWDcJPGqsYyAcU9ic2CX8ndwhYoys24bVUeHTNNNHaYA?cluster=devnet
+1. Go to: https://explorer.solana.com/address/3JPRmpPsWuCAb6KiudBaPG2o5t7duJ55gobsEgK1WDZa?cluster=devnet
 2. Screenshot program info
 3. Include in README.md
 
@@ -622,10 +672,10 @@ https://blofchain.vercel.app
 ### 4. Program ID
 
 ```
-Program ID: FWDcJPGqsYyAcU9ic2CX8ndwhYoys24bVUeHTNNNHaYA
+Program ID: 3JPRmpPsWuCAb6KiudBaPG2o5t7duJ55gobsEgK1WDZa
 Cluster Offset: 456 (Arcium v0.6.3)
 Network: Solana Devnet
-Explorer: https://explorer.solana.com/address/FWDcJPGqsYyAcU9ic2CX8ndwhYoys24bVUeHTNNNHaYA?cluster=devnet
+Explorer: https://explorer.solana.com/address/3JPRmpPsWuCAb6KiudBaPG2o5t7duJ55gobsEgK1WDZa?cluster=devnet
 ```
 
 ### 5. Additional Info

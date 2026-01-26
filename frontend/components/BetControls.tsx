@@ -9,6 +9,7 @@ interface BetControlsProps {
   potAmount: number;
   userChips: number;
   onAction: (action: BetAction, amount?: number) => void;
+    disabled?: boolean;
 }
 
 export const BetControls: React.FC<BetControlsProps> = ({ 
@@ -17,7 +18,8 @@ export const BetControls: React.FC<BetControlsProps> = ({
     minRaise, 
     potAmount, 
     userChips, 
-    onAction 
+    onAction,
+    disabled = false
 }) => {
   // Logic to calculate valid raise range
   const myCurrentBet = currentTotalBet - currentCallAmount;
@@ -54,66 +56,70 @@ export const BetControls: React.FC<BetControlsProps> = ({
       setRaiseAmount(Math.floor(val));
   };
 
-  return (
+    const raiseIncrement = Math.max(0, raiseAmount - myCurrentBet);
+
+    return (
     <div className="fixed bottom-0 left-0 w-full flex justify-center items-end z-50 pointer-events-none pb-4 px-4">
       <motion.div 
         initial={{ y: 100, opacity: 0, scale: 0.95 }}
         animate={{ y: 0, opacity: 1, scale: 1 }}
         exit={{ y: 100, opacity: 0 }}
-        className="bg-black/90 backdrop-blur-xl border border-white/10 rounded-2xl w-full max-w-3xl pointer-events-auto shadow-[0_0_50px_rgba(0,0,0,0.8)] overflow-hidden relative"
+        className={`bg-black/90 backdrop-blur-xl border border-white/10 rounded-2xl w-full max-w-3xl pointer-events-auto shadow-[0_0_50px_rgba(0,0,0,0.8)] overflow-hidden relative ${disabled ? 'opacity-70' : ''}`}
       >
         {/* Decorative Top Border */}
         <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-transparent via-neon-blue to-transparent opacity-50" />
 
         <div className="p-4 md:p-6 grid gap-6">
-            
+
             {/* Raise Controls - Only show if player can afford to raise */}
             <AnimatePresence>
-            {canRaise && (
-                <motion.div 
-                    initial={{ height: 0, opacity: 0 }}
-                    animate={{ height: 'auto', opacity: 1 }}
-                    exit={{ height: 0, opacity: 0 }}
-                    className="bg-white/5 rounded-xl p-4 border border-white/5"
-                >
-                    <div className="flex justify-between items-end mb-4">
-                        <span className="text-neon-blue font-mono text-xs tracking-widest uppercase">Raise To</span>
-                        <div className="text-right">
-                             <span className="text-3xl font-digits font-bold text-white">${raiseAmount.toLocaleString()}</span>
-                             <div className="text-xs text-slate-400 font-mono">
-                                 (Add ${(raiseAmount - currentTotalBet).toLocaleString()})
-                             </div>
+                {canRaise && (
+                    <motion.div
+                        initial={{ height: 0, opacity: 0 }}
+                        animate={{ height: 'auto', opacity: 1 }}
+                        exit={{ height: 0, opacity: 0 }}
+                        className="bg-white/5 rounded-xl p-4 border border-white/5"
+                    >
+                        <div className="flex justify-between items-end mb-4">
+                            <span className="text-neon-blue font-mono text-xs tracking-widest uppercase">Raise To</span>
+                            <div className="text-right">
+                                <span className="text-3xl font-digits font-bold text-white">${raiseAmount.toLocaleString()}</span>
+                                <div className="text-xs text-slate-400 font-mono">
+                                    (Add ${raiseIncrement.toLocaleString()})
+                                </div>
+                            </div>
                         </div>
-                    </div>
-                    
-                    <input 
-                        type="range" 
-                        min={safeMinRaise} 
-                        max={maxTotalBet} 
-                        step={Math.max(1, minRaise / 10)} 
-                        value={raiseAmount}
-                        onChange={handleSliderChange}
-                        className="w-full h-2 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-neon-blue hover:accent-neon-blue/80 transition-all mb-6"
-                    />
 
-                    <div className="flex gap-2 justify-between">
-                        {[
-                            { label: 'MIN', type: 'min' },
-                            { label: '½ POT', type: 'half' },
-                            { label: 'POT', type: 'pot' },
-                            { label: 'ALL IN', type: 'max' }
-                        ].map((btn) => (
-                            <button 
-                                key={btn.label}
-                                onClick={() => setPreset(btn.type as any)}
-                                className="flex-1 py-3 rounded bg-slate-800 hover:bg-slate-700 active:bg-slate-600 text-[10px] md:text-xs font-bold text-slate-300 transition-colors border border-transparent hover:border-slate-500"
-                            >
-                                {btn.label}
-                            </button>
-                        ))}
-                    </div>
-                </motion.div>
-            )}
+                        <input
+                            type="range"
+                            min={safeMinRaise}
+                            max={maxTotalBet}
+                            step={Math.max(1, minRaise / 10)}
+                            value={raiseAmount}
+                            onChange={handleSliderChange}
+                            disabled={disabled}
+                            className="w-full h-2 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-neon-blue hover:accent-neon-blue/80 transition-all mb-6"
+                        />
+
+                        <div className="flex gap-2 justify-between">
+                            {[
+                                { label: 'MIN', type: 'min' },
+                                { label: '½ POT', type: 'half' },
+                                { label: 'POT', type: 'pot' },
+                                { label: 'ALL IN', type: 'max' }
+                            ].map((btn) => (
+                                <button
+                                    key={btn.label}
+                                    onClick={() => setPreset(btn.type as any)}
+                                    disabled={disabled}
+                                    className="flex-1 py-3 rounded bg-slate-800 hover:bg-slate-700 active:bg-slate-600 text-[10px] md:text-xs font-bold text-slate-300 transition-colors border border-transparent hover:border-slate-500"
+                                >
+                                    {btn.label}
+                                </button>
+                            ))}
+                        </div>
+                    </motion.div>
+                )}
             </AnimatePresence>
 
             {/* Main Action Buttons */}
@@ -145,7 +151,7 @@ export const BetControls: React.FC<BetControlsProps> = ({
                 
                 {/* RAISE */}
                 <button 
-                    onClick={() => onAction(canRaise ? 'raise' : 'call', raiseAmount)}
+                    onClick={() => onAction(canRaise ? 'raise' : 'call', raiseIncrement)}
                     disabled={!canRaise && maxTotalBet <= currentTotalBet && currentCallAmount === 0} // Disable if can't raise AND checking is option? No, calling is option.
                     className={`relative group overflow-hidden rounded-xl transition-all duration-300 flex flex-col items-center justify-center gap-1 active:scale-95
                         ${canRaise 

@@ -4,7 +4,7 @@
 The hackathon accepts devnet or mainnet, but Arcium currently runs only on devnet. Therefore **devnet** is required.
 
 ## Current Deployment
-- **Program ID:** `FWDcJPGqsYyAcU9ic2CX8ndwhYoys24bVUeHTNNNHaYA`
+- **Program ID:** `3JPRmpPsWuCAb6KiudBaPG2o5t7duJ55gobsEgK1WDZa`
 - **Cluster Offset:** `456` (Arcium v0.6.3)
 
 ## Requirements

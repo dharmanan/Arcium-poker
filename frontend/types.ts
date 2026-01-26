@@ -25,6 +25,7 @@ export interface GameState {
   id: string;
   pot: number;
   communityCards: Card[];
+  encryptedCommunityCards?: number;
   players: Player[];
   currentPlayerId: string;
   dealerIndex: number;

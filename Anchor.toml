@@ -5,11 +5,11 @@ package_manager = "yarn"
 resolution = true
 skip-lint = false
 
-[programs.localnet]
-crypto_bluff = "FWDcJPGqsYyAcU9ic2CX8ndwhYoys24bVUeHTNNNHaYA"
-
 [programs.devnet]
-crypto_bluff = "FWDcJPGqsYyAcU9ic2CX8ndwhYoys24bVUeHTNNNHaYA"
+crypto_bluff = "3JPRmpPsWuCAb6KiudBaPG2o5t7duJ55gobsEgK1WDZa"
+
+[programs.localnet]
+crypto_bluff = "3JPRmpPsWuCAb6KiudBaPG2o5t7duJ55gobsEgK1WDZa"
 
 [registry]
 url = "https://api.apr.dev"
@@ -18,9 +18,10 @@ url = "https://api.apr.dev"
 cluster = "devnet"
 wallet = "/workspaces/Arcium-poker/.keys/devnet.json"
 
-[test]
-startup_wait = 600000
-
 [scripts]
 test = "yarn run ts-mocha -p ./tsconfig.json -t 1000000 \"tests/**/*.ts\""
 
+[test]
+startup_wait = 600000
+shutdown_wait = 2000
+upgradeable = false

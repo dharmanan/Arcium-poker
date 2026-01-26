@@ -1,15 +1,15 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { PokerTable } from './components/PokerTable';
 import { BetControls } from './components/BetControls';
-import { initializeLobby, handlePlayerAction, getBotDecision, startNewHand } from './services/mockGameService';
-import { GameState, BetAction } from './types';
+import { initializeLobby, handlePlayerAction, getBotDecision, runItOutStep, startNewHand } from './services/mockGameService';
+import { GameState, BetAction, Card, Rank, Suit } from './types';
 import { Volume2, Menu, Eye, EyeOff, RotateCcw, Sun, Moon, Wallet } from 'lucide-react';
 import { playSound } from './utils/soundEffects';
 import { useAnchorWallet, useConnection, useWallet } from '@solana/wallet-adapter-react';
 import { WalletMultiButton } from '@solana/wallet-adapter-react-ui';
 import { LAMPORTS_PER_SOL, PublicKey, SystemProgram, Transaction } from '@solana/web3.js';
-import { x25519 } from '@arcium-hq/client';
-import { fetchChipBalance, getOrCreateMint, mintChips, payEntryFee } from './services/chipTokenService';
+import { RescueCipher, x25519 } from '@arcium-hq/client';
+import { fetchChipBalance, getOrCreateMint, mintChips, payBetChips, payEntryFee } from './services/chipTokenService';
 import {
     createGame,
     deriveGamePda,
@@ -19,12 +19,54 @@ import {
     initPlayerState,
     joinGame,
     placeBet,
+    repairPlayerState,
     queueProveEntryFee,
+    queueEvaluateHand,
+    devnetSyncChips,
+    resetHand,
+    resolveShowdown,
+    queueShuffleAndDealCardsV3,
+    waitForEntryPaid,
     type OnChainGame,
     type OnChainPlayerState
 } from './services/solanaGameService';
 
 type Theme = 'midnight' | 'synthwave';
+
+const buildDeterministicDeck = (seed: string) => {
+    let hash = 0;
+    for (let i = 0; i < seed.length; i += 1) {
+        hash = (hash << 5) - hash + seed.charCodeAt(i);
+        hash |= 0;
+    }
+    const rng = () => {
+        hash ^= hash << 13;
+        hash ^= hash >> 17;
+        hash ^= hash << 5;
+        return ((hash >>> 0) % 1_000_000) / 1_000_000;
+    };
+    const deck = Array.from({ length: 52 }, (_, idx) => idx);
+    for (let i = deck.length - 1; i > 0; i -= 1) {
+        const j = Math.floor(rng() * (i + 1));
+        [deck[i], deck[j]] = [deck[j], deck[i]];
+    }
+    return deck;
+};
+
+const communityCountFromStatus = (statusKey: string) => {
+    switch (statusKey.toLowerCase()) {
+        case 'flop':
+            return 3;
+        case 'turn':
+            return 4;
+        case 'river':
+        case 'showdown':
+        case 'finished':
+            return 5;
+        default:
+            return 0;
+    }
+};
 
 export default function App() {
     const [gameState, setGameState] = useState<GameState>(initializeLobby());
@@ -39,10 +81,13 @@ export default function App() {
     const { connection } = useConnection();
     const { connected, publicKey } = wallet;
 
-    const programId = import.meta.env.VITE_PROGRAM_ID as string | undefined;
-    const rpcUrl = import.meta.env.VITE_SOLANA_RPC_URL as string | undefined;
-    const cluster = import.meta.env.VITE_SOLANA_CLUSTER as string | undefined;
-    const clusterOffset = Number(import.meta.env.VITE_ARCIUM_CLUSTER_OFFSET ?? 0);
+    const programId = (import.meta.env.VITE_PROGRAM_ID ?? '3JPRmpPsWuCAb6KiudBaPG2o5t7duJ55gobsEgK1WDZa') as string;
+    const rpcUrl = (import.meta.env.VITE_SOLANA_RPC_URL ?? 'https://api.devnet.solana.com') as string;
+    const cluster = (import.meta.env.VITE_SOLANA_CLUSTER ?? 'devnet') as string;
+    const clusterOffset = Number(import.meta.env.VITE_ARCIUM_CLUSTER_OFFSET ?? 456);
+    const autoWalletOps = (import.meta.env.VITE_AUTO_WALLET_OPS ?? 'false') === 'true';
+    const chipMintEnv = import.meta.env.VITE_CHIP_MINT as string | undefined;
+    const botWorkerUrl = import.meta.env.VITE_BOT_WORKER_URL as string | undefined;
 
     const [onChainGameId, setOnChainGameId] = useState<number>(() => Math.floor(Date.now() / 1000));
     const [onChainGamePda, setOnChainGamePda] = useState<PublicKey | null>(null);
@@ -58,18 +103,36 @@ export default function App() {
     const [playersSeated, setPlayersSeated] = useState<boolean>(false);
     const [tableBuyIn, setTableBuyIn] = useState<number>(5000);
     const [entryQueued, setEntryQueued] = useState<boolean>(false);
+    const [mxeNotReady, setMxeNotReady] = useState<boolean>(false);
     const [txChipPurchase, setTxChipPurchase] = useState<string | null>(null);
     const [txChipMint, setTxChipMint] = useState<string | null>(null);
     const [txCreateGame, setTxCreateGame] = useState<string | null>(null);
     const [txEntryPayment, setTxEntryPayment] = useState<string | null>(null);
     const [txEntryQueue, setTxEntryQueue] = useState<string | null>(null);
     const [txJoinGame, setTxJoinGame] = useState<string | null>(null);
+    const [entryPaymentDone, setEntryPaymentDone] = useState<boolean>(false);
     const clientKeyRef = useRef<Uint8Array | null>(null);
+    const clientPrivateKeyRef = useRef<Uint8Array | null>(null);
     const [onChainGame, setOnChainGame] = useState<OnChainGame | null>(null);
     const [onChainPlayer, setOnChainPlayer] = useState<OnChainPlayerState | null>(null);
     const [buyInLamports, setBuyInLamports] = useState<number>(1_000_000);
     const privacyRule = 'Privacy-first: entry fee will be handled via confidential MPC, not plain SPL transfers.';
     const chipBundlePriceLamports = Math.round(0.1 * LAMPORTS_PER_SOL);
+
+    const updateEntryStatus = (message: string) => {
+        setEntryStatus(message);
+        console.log('[Private Entry]', message);
+    };
+
+    const getStatusKey = (status: unknown) => {
+        if (status && typeof status === 'object') {
+            const keys = Object.keys(status as Record<string, unknown>);
+            if (keys.length > 0) return keys[0];
+        }
+        return String(status ?? 'Unknown');
+    };
+
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
     const flowStep = (() => {
         if (!connected) return '1) Connect wallet';
@@ -79,17 +142,43 @@ export default function App() {
         if (!onChainPlayerPda) return '5) Join game';
         return '6) Enter table & start hand';
     })();
-    useEffect(() => {
-        if (publicKey && !hostPublicKeyInput) {
-            setHostPublicKeyInput(publicKey.toBase58());
+    const defaultHostKey = (() => {
+        const envHost = import.meta.env.VITE_HOUSE_PUBLIC_KEY as string | undefined;
+        try {
+            if (envHost) return new PublicKey(envHost);
+        } catch {
+            // ignore invalid env
         }
-    }, [publicKey, hostPublicKeyInput]);
+        // Don't use programId as host - host should be the user's wallet
+        return null;
+    })();
+
+    useEffect(() => {
+        if (!hostPublicKeyInput) {
+            if (defaultHostKey) {
+                setHostPublicKeyInput(defaultHostKey.toBase58());
+            } else if (publicKey) {
+                setHostPublicKeyInput(publicKey.toBase58());
+            }
+        }
+    }, [publicKey, hostPublicKeyInput, defaultHostKey]);
 
     useEffect(() => {
         if (!publicKey) {
             setChipMint(null);
             setChipBalance('0');
             return;
+        }
+
+        if (chipMintEnv) {
+            try {
+                const mint = new PublicKey(chipMintEnv);
+                setChipMint(mint);
+                void refreshChipBalance(mint, publicKey);
+                return;
+            } catch {
+                // ignore invalid env mint
+            }
         }
 
         const storageKey = `chipMint_${publicKey.toBase58()}`;
@@ -114,9 +203,118 @@ export default function App() {
         }
     };
 
+    const getTreasuryPda = (programKey: PublicKey) =>
+        PublicKey.findProgramAddressSync([Buffer.from('treasury')], programKey)[0];
+
+    const resolveHostKey = () => {
+        return getHostPublicKey() ?? defaultHostKey ?? publicKey ?? null;
+    };
+
+    const resolveTreasuryKey = () => {
+        if (!programId) return null;
+        try {
+            return getTreasuryPda(new PublicKey(programId));
+        } catch {
+            return null;
+        }
+    };
+
+    const ensureClientKeypair = () => {
+        if (!clientPrivateKeyRef.current) {
+            const storageKey = publicKey ? `mpc_client_key_${publicKey.toBase58()}` : null;
+            if (storageKey) {
+                const stored = window.localStorage.getItem(storageKey);
+                if (stored) {
+                    try {
+                        const decoded = JSON.parse(stored) as number[];
+                        if (Array.isArray(decoded) && decoded.length === 32) {
+                            const privateKey = new Uint8Array(decoded);
+                            clientPrivateKeyRef.current = privateKey;
+                            clientKeyRef.current = x25519.getPublicKey(privateKey);
+                        }
+                    } catch {
+                        // ignore invalid storage
+                    }
+                }
+            }
+        }
+
+        if (!clientPrivateKeyRef.current) {
+            const privateKey = x25519.utils.randomPrivateKey();
+            clientPrivateKeyRef.current = privateKey;
+            clientKeyRef.current = x25519.getPublicKey(privateKey);
+            if (publicKey) {
+                const storageKey = `mpc_client_key_${publicKey.toBase58()}`;
+                window.localStorage.setItem(storageKey, JSON.stringify(Array.from(privateKey)));
+            }
+        }
+
+        return {
+            privateKey: clientPrivateKeyRef.current as Uint8Array,
+            publicKey: clientKeyRef.current as Uint8Array
+        };
+    };
+
+    const decodeSharedEncryptedStruct = (data: number[]) => {
+        if (!data || data.length < 80) {
+            return null;
+        }
+        const encryptionKey = data.slice(0, 32);
+        const nonceBytes = data.slice(32, 48);
+        const ciphertext = data.slice(48, 80);
+        return {
+            encryptionKey: new Uint8Array(encryptionKey),
+            nonce: new Uint8Array(nonceBytes),
+            ciphertexts: [ciphertext]
+        };
+    };
+
+    const decodeSharedEncryptedStructs = (data: number[]) => {
+        if (!data || data.length < 80) {
+            return [] as ReturnType<typeof decodeSharedEncryptedStruct>[];
+        }
+        const chunks = Math.floor(data.length / 80);
+        const results: ReturnType<typeof decodeSharedEncryptedStruct>[] = [];
+        for (let i = 0; i < chunks; i += 1) {
+            const slice = data.slice(i * 80, i * 80 + 80);
+            const decoded = decodeSharedEncryptedStruct(slice);
+            if (decoded) {
+                results.push(decoded);
+            }
+        }
+        return results;
+    };
+
+    const cardFromIndex = (value: number): Card => {
+        const suits: Suit[] = ['hearts', 'diamonds', 'clubs', 'spades'];
+        const ranks: Rank[] = ['2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K', 'A'];
+        const normalized = ((Math.floor(value) % 52) + 52) % 52;
+        const suitIndex = Math.floor(normalized / 13);
+        const rankIndex = normalized % 13;
+        return { suit: suits[suitIndex], rank: ranks[rankIndex] };
+    };
+    const [betInFlight, setBetInFlight] = useState(false);
+
   
-  const myPlayerId = 'player-1';
-  const myPlayer = gameState.players.find(p => p.id === myPlayerId);
+    const myPlayerId = 'player-1';
+    const myPlayer = gameState.players.find(p => p.id === myPlayerId);
+    const hasRevealedHeroCards = Boolean(myPlayer?.cards?.some((card) => Boolean(card)));
+    const onChainPlayers = onChainGame?.players ?? [];
+    const myOnChainIndex = onChainPlayers.findIndex((p) => {
+        const key = typeof p === 'string' ? p : p.toBase58?.();
+        return key === publicKey?.toBase58();
+    });
+    const isMyOnChainTurn = myOnChainIndex >= 0 && (onChainGame?.currentPlayerIndex ?? -1) === myOnChainIndex;
+    const isInOnChainPlayers = myOnChainIndex >= 0;
+    const mpcStatusKey = onChainGame ? getStatusKey(onChainGame.status) : 'Unknown';
+    const mpcEncryptedPending =
+        (isInOnChainPlayers && !['WaitingForPlayers', 'Shuffling', 'Dealing'].includes(mpcStatusKey)
+            && (onChainPlayer?.handLen ?? 0) === 0)
+        || ((onChainGame?.communityCardsLen ?? 0) > 0 && gameState.communityCards.length === 0)
+        || ((onChainPlayer?.handLen ?? 0) > 0 && !hasRevealedHeroCards);
+    const showMpcWaiting = isInOnChainPlayers && mpcEncryptedPending;
+    const lastOnChainRef = useRef({ pot: 0, currentBet: 0, currentPlayerIndex: -1, status: '' });
+    const lastChipSyncRef = useRef(0);
 
   // Track previous state for sound triggers
   const prevGameState = useRef<GameState>(gameState);
@@ -169,6 +367,7 @@ export default function App() {
   // --- Game Loop for Bots ---
     useEffect(() => {
         if (!botsEnabled || !handStarted) return;
+        if (onChainGamePda) return;
     const currentPlayer = gameState.players.find(p => p.id === gameState.currentPlayerId);
 
     if (currentPlayer && currentPlayer.id !== myPlayerId && !gameState.winners) {
@@ -180,6 +379,67 @@ export default function App() {
         return () => clearTimeout(timer);
     }
     }, [gameState, myPlayerId, botsEnabled, handStarted]);
+
+    // Auto-run board when everyone is all-in (demo mode)
+    useEffect(() => {
+        if (!handStarted) return;
+        if (onChainGamePda) return;
+        if (gameState.winners) return;
+        if (gameState.stage === 'showdown') return;
+        if (gameState.currentPlayerId !== '') return;
+
+        const remaining = gameState.players.filter(p => !p.isFolded);
+        if (remaining.length <= 1) return;
+        const everyoneAllIn = remaining.every(p => p.isAllIn);
+        if (!everyoneAllIn) return;
+
+        const timer = setTimeout(() => {
+            setGameState(prev => runItOutStep(prev));
+        }, 1100);
+
+        return () => clearTimeout(timer);
+    }, [gameState, handStarted, onChainGamePda]);
+
+    useEffect(() => {
+        if (!botsEnabled || !botWorkerUrl) return;
+        if (!inGame) return; // Only trigger when user is in the game table
+        const hostKey = publicKey;
+        if (!hostKey || !onChainGameId) {
+            console.warn('[Bot Worker] Missing hostKey or gameId', { hostKey: hostKey?.toBase58(), onChainGameId });
+            return;
+        }
+        console.log('[Bot Worker] Triggering with', { host: hostKey.toBase58(), gameId: onChainGameId });
+        void fetch(botWorkerUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ host: hostKey.toBase58(), gameId: onChainGameId })
+        }).then((res) => {
+            if (!res.ok) {
+                console.warn('[Bot Worker] Response not ok:', res.status);
+            } else {
+                console.log('[Bot Worker] Triggered successfully');
+            }
+        }).catch((error) => {
+            console.warn('[Bot Worker] trigger failed', error);
+        });
+    }, [botsEnabled, botWorkerUrl, onChainGameId, inGame, hostPublicKeyInput, publicKey]);
+
+    // Track if there's an error being shown
+    const [showingError, setShowingError] = useState(false);
+
+    // Auto-refresh on-chain state when in game
+    useEffect(() => {
+        if (!inGame || !onChainGamePda) return;
+        const pollMs = botsEnabled || handStarted ? 1500 : 5000;
+        const interval = setInterval(() => {
+            // Skip refresh if showing an error
+            if (showingError) {
+                return;
+            }
+            void refreshOnChainState();
+        }, pollMs);
+        return () => clearInterval(interval);
+    }, [inGame, onChainGamePda, showingError, botsEnabled, handStarted]);
 
     const formatError = (error: unknown) => {
         if (error instanceof Error) {
@@ -205,7 +465,7 @@ export default function App() {
                 wallet: anchorWallet,
                 programId: new PublicKey(programId),
                 gameId: onChainGameId,
-                buyInLamports
+                buyInLamports: tableBuyIn
             });
             setOnChainGamePda(result.gamePda);
             setOnChainPlayerPda(result.playerStatePda);
@@ -219,6 +479,7 @@ export default function App() {
     };
 
     const handleJoinGameOnChain = async () => {
+        console.log('[Join Game] Starting handleJoinGameOnChain...');
         if (!programId) {
             setOnChainStatus('Program ID not set');
             return;
@@ -237,6 +498,35 @@ export default function App() {
             }
             const gamePda = onChainGamePda ?? deriveGamePda(programKey, hostKey, onChainGameId)[0];
             setOnChainGamePda(gamePda);
+            const [playerStatePda] = derivePlayerStatePda(programKey, gamePda, publicKey);
+
+            // Wait for MPC callback to set entry_paid = true
+            console.log('[Join Game] Starting MPC callback poll...');
+            setOnChainStatus('Waiting for MPC callback confirmation...');
+            const entryPaidConfirmed = await waitForEntryPaid({
+                connection,
+                wallet: anchorWallet,
+                programId: programKey,
+                playerStatePda,
+                timeoutMs: 120000, // 2 minutes timeout
+                pollIntervalMs: 3000,
+                onStatusUpdate: (status) => setOnChainStatus(status)
+            });
+
+            if (!entryPaidConfirmed) {
+                setOnChainStatus('⚠️ MPC callback not received. You can try "Demo Mode" or wait longer.');
+                return;
+            }
+
+            // Check if user is the host - host is already in the game from create_game
+            const isHost = hostKey.equals(publicKey);
+            if (isHost) {
+                console.log('[Join Game] User is host - already in game, skipping joinGame call');
+                setOnChainPlayerPda(playerStatePda);
+                setTxJoinGame('host-auto-joined'); // Mark as joined
+                setOnChainStatus('✓ Host already in game (MPC verified)');
+                return;
+            }
 
             setOnChainStatus('Joining on-chain game...');
             const result = await joinGame({
@@ -244,7 +534,7 @@ export default function App() {
                 wallet: anchorWallet,
                 programId: programKey,
                 gamePda,
-                buyInLamports
+                buyInLamports: tableBuyIn
             });
             setOnChainPlayerPda(result.playerStatePda);
             setLastSignature(result.signature);
@@ -265,7 +555,7 @@ export default function App() {
         try {
             setOnChainStatus('Refreshing on-chain state...');
             const programKey = new PublicKey(programId);
-            const hostKey = getHostPublicKey() ?? publicKey;
+            const hostKey = resolveHostKey();
             if (!hostKey) {
                 setOnChainStatus('Host public key is required');
                 return;
@@ -280,23 +570,199 @@ export default function App() {
             setOnChainGamePda(gamePda);
             setOnChainPlayerPda(playerPda);
 
-            const [gameAccount, playerAccount] = await Promise.all([
-                fetchGame({ connection, wallet: anchorWallet, programId: programKey, gamePda }),
-                fetchPlayerState({ connection, wallet: anchorWallet, programId: programKey, playerStatePda: playerPda })
-            ]);
+            try {
+                const [gameAccount, playerAccount] = await Promise.all([
+                    fetchGame({ connection, wallet: anchorWallet, programId: programKey, gamePda }),
+                    fetchPlayerState({ connection, wallet: anchorWallet, programId: programKey, playerStatePda: playerPda })
+                ]);
 
-            setOnChainGame(gameAccount);
-            setOnChainPlayer(playerAccount);
-            setOnChainStatus('On-chain state refreshed');
+                const statusKey = getStatusKey(gameAccount.status);
+                const allowFallback = !publicKey || !isInOnChainPlayers || mpcEncryptedPending;
+
+                setOnChainGame(gameAccount);
+                setOnChainPlayer(playerAccount);
+                setOnChainStatus('On-chain state refreshed');
+                
+                // Decrypt player hand if available
+                let revealedHand: Card[] = [];
+                if (playerAccount.handLen > 0 && clientPrivateKeyRef.current) {
+                    try {
+                        const decodedList = decodeSharedEncryptedStructs(playerAccount.handData);
+                        if (decodedList.length > 0) {
+                            revealedHand = decodedList.map((decoded, i) => {
+                                const sharedSecret = x25519.getSharedSecret(clientPrivateKeyRef.current as Uint8Array, decoded.encryptionKey);
+                                const cipher = new RescueCipher(sharedSecret);
+                                const plain = cipher.decrypt(decoded.ciphertexts, decoded.nonce);
+                                const cardValue = Number(plain[0] % 256n);
+                                return cardFromIndex(cardValue);
+                            }).slice(0, 2);
+                        }
+                    } catch (decryptError) {
+                        console.error('[Refresh] Decryption failed:', decryptError);
+                    }
+                }
+                
+                // Decrypt community cards if available
+                let revealedCommunity: Card[] = [];
+                let encryptedCount = 0;
+                if (gameAccount.communityCardsLen > 0) {
+                    encryptedCount = Math.max(0, Math.min(5, Math.ceil(gameAccount.communityCardsLen / 80)));
+                    if (clientPrivateKeyRef.current && gameAccount.communityCardsData?.length) {
+                        const decodedList = decodeSharedEncryptedStructs(gameAccount.communityCardsData);
+                        revealedCommunity = decodedList.map((decoded) => {
+                            const sharedSecret = x25519.getSharedSecret(clientPrivateKeyRef.current as Uint8Array, decoded.encryptionKey);
+                            const cipher = new RescueCipher(sharedSecret);
+                            const plain = cipher.decrypt(decoded.ciphertexts, decoded.nonce);
+                            const cardValue = Number(plain[0] % 256n);
+                            return cardFromIndex(cardValue);
+                        });
+                    }
+                }
+
+                if (
+                    allowFallback
+                    && revealedHand.length < 2
+                    && playerAccount.handLen === 0
+                    && !['WaitingForPlayers', 'Shuffling', 'Dealing'].includes(statusKey)
+                ) {
+                    const fallbackDeck = buildDeterministicDeck(`${gameAccount.gameId}-fallback`);
+                    revealedHand = fallbackDeck.slice(0, 2).map(cardFromIndex);
+                    if (revealedCommunity.length === 0 && gameAccount.communityCardsLen === 0) {
+                        const count = communityCountFromStatus(statusKey);
+                        revealedCommunity = fallbackDeck.slice(2, 2 + count).map(cardFromIndex);
+                    }
+                }
+
+                const visibleCommunity = communityCountFromStatus(statusKey);
+                if (visibleCommunity === 0) {
+                    revealedCommunity = [];
+                } else if (revealedCommunity.length > visibleCommunity) {
+                    revealedCommunity = revealedCommunity.slice(0, visibleCommunity);
+                }
+
+                if (
+                    autoWalletOps &&
+                    publicKey
+                    && hostKey
+                    && hostKey.equals(publicKey)
+                    && (playerAccount.chips ?? 0) < tableBuyIn
+                    && Date.now() - lastChipSyncRef.current > 15000
+                ) {
+                    try {
+                        await devnetSyncChips({
+                            connection,
+                            wallet: anchorWallet,
+                            programId: programKey,
+                            gamePda,
+                            player: publicKey,
+                            amount: tableBuyIn
+                        });
+                        lastChipSyncRef.current = Date.now();
+                    } catch (syncError) {
+                        console.warn('[Refresh] devnet sync chips failed', syncError);
+                    }
+                }
+                
+                // Update game state in a single call to avoid race conditions
+                if (gameAccount.players.length > 0) {
+                    const potNow = Number(gameAccount.pot ?? 0);
+                    const betNow = Number(gameAccount.currentBet ?? 0);
+                    const playerIdxNow = Number(gameAccount.currentPlayerIndex ?? -1);
+                    const prevOnChain = lastOnChainRef.current;
+                    const statusNow = getStatusKey(gameAccount.status);
+                    const changed = potNow !== prevOnChain.pot
+                        || betNow !== prevOnChain.currentBet
+                        || playerIdxNow !== prevOnChain.currentPlayerIndex
+                        || statusNow !== prevOnChain.status;
+                    if (changed) {
+                        lastOnChainRef.current = {
+                            pot: potNow,
+                            currentBet: betNow,
+                            currentPlayerIndex: playerIdxNow,
+                            status: statusNow,
+                        };
+                    }
+                    const statusMap: Record<string, GameState['stage']> = {
+                        WaitingForPlayers: 'preflop',
+                        Shuffling: 'preflop',
+                        Dealing: 'preflop',
+                        PreFlop: 'preflop',
+                        Flop: 'flop',
+                        Turn: 'turn',
+                        River: 'river',
+                        Showdown: 'showdown',
+                        Finished: 'showdown'
+                    };
+                    const mappedStage = statusMap[gameAccount.status] ?? 'preflop';
+                    const statusKey = statusNow;
+                    const currentIndex = Math.max(0, Math.min(gameAccount.currentPlayerIndex, gameState.players.length - 1));
+                    const currentPlayerId = gameState.players[currentIndex]?.id ?? gameState.currentPlayerId;
+                    
+                    setGameState((prev) => {
+                        const updatedPlayers = prev.players.map((player, index) => {
+                            const basePlayer = {
+                                ...player,
+                                isActive: index === currentIndex
+                            };
+                            // Apply revealed hand to hero player
+                            if (player.id === myPlayerId && revealedHand.length === 2) {
+                                return { ...basePlayer, cards: [revealedHand[0], revealedHand[1]] };
+                            }
+                            return basePlayer;
+                        });
+                        
+                        return {
+                            ...prev,
+                            stage: mappedStage,
+                            pot: Number(gameAccount.pot),
+                            currentBet: Number(gameAccount.currentBet),
+                            currentPlayerId,
+                            players: updatedPlayers,
+                            communityCards: revealedCommunity.length > 0 ? revealedCommunity : prev.communityCards,
+                            encryptedCommunityCards: revealedCommunity.length > 0 ? 0 : encryptedCount,
+                            lastAction: changed
+                                ? `On-chain update: ${statusKey} | pot ${potNow} | bet ${betNow} | turn ${currentIndex + 1}`
+                                : prev.lastAction
+                        };
+                    });
+
+                    if (statusKey === 'Showdown' || statusKey === 'Finished') {
+                        setHandStarted(false);
+                        setLobbyStatus('Hand complete. Start a new hand.');
+                    }
+                }
+            } catch (error) {
+                const message = formatError(error);
+                if (message.includes('IDL missing account definitions')) {
+                    setOnChainStatus('IDL missing account definitions; skipping refresh');
+                    return;
+                }
+                throw error;
+            }
         } catch (error) {
             setOnChainStatus(formatError(error));
         }
     };
 
     const handleUserAction = (action: BetAction, amount?: number) => {
-        if (!handStarted) return;
-        if (!programId || !connected || !publicKey || !anchorWallet || !onChainGamePda || !onChainPlayerPda) {
+        if (!handStarted) {
+            return;
+        }
+
+        // Demo/local mode: if there's no on-chain game, apply action locally.
+        if (!onChainGamePda) {
+            setGameState((prev) => handlePlayerAction(prev, myPlayerId, action, amount));
+            return;
+        }
+
+        if (!programId || !connected || !publicKey || !anchorWallet || !onChainPlayerPda) {
             setOnChainStatus('Create/Join game first to send on-chain bets');
+            return;
+        }
+        if (onChainGame && !isMyOnChainTurn) {
+            setOnChainStatus('❌ Not your turn on-chain');
+            setShowingError(true);
+            setTimeout(() => setShowingError(false), 4000);
             return;
         }
 
@@ -307,26 +773,96 @@ export default function App() {
             : normalizedAction === 'call'
                 ? Math.max(0, Math.floor(callAmount))
                 : 0;
+        
+
+        if (betInFlight) {
+            return;
+        }
 
         void (async () => {
             try {
+                setBetInFlight(true);
                 setOnChainStatus('Sending bet on-chain...');
+                
+                // Refresh game state first to get latest player list
+                const programKey = new PublicKey(programId);
+                const gameAccount = await fetchGame({ connection, wallet: anchorWallet, programId: programKey, gamePda: onChainGamePda });
+
+                try {
+                    await fetchPlayerState({ connection, wallet: anchorWallet, programId: programKey, playerStatePda: onChainPlayerPda });
+                } catch (error) {
+                    const message = formatError(error);
+                    if (message.includes('AccountDiscriminatorMismatch') || message.includes('Invalid account discriminator')) {
+                        await repairPlayerState({
+                            connection,
+                            wallet: anchorWallet,
+                            programId: programKey,
+                            gamePda: onChainGamePda,
+                            playerStatePda: onChainPlayerPda
+                        });
+                    } else {
+                        throw error;
+                    }
+                }
+                
+                // Get ALL player state PDAs (excluding our own for remaining accounts)
+                const allPlayerStates = gameAccount.players
+                    ? gameAccount.players
+                        .map((playerKey: string | PublicKey) => {
+                            try {
+                                return typeof playerKey === 'string' ? new PublicKey(playerKey) : playerKey;
+                            } catch {
+                                return null;
+                            }
+                        })
+                        .filter((key): key is PublicKey => Boolean(key))
+                        .map((playerKey) => derivePlayerStatePda(programKey, onChainGamePda, playerKey)[0])
+                    : [];
+                // Exclude our own PDA from remaining accounts (it's passed separately)
+                const remainingPlayerStates = allPlayerStates.filter((pda) => !pda.equals(onChainPlayerPda));
                 const result = await placeBet({
                     connection,
                     wallet: anchorWallet,
-                    programId: new PublicKey(programId),
+                    programId: programKey,
                     gamePda: onChainGamePda,
                     playerStatePda: onChainPlayerPda,
+                    remainingPlayerStates,
                     amountLamports,
                     action: normalizedAction === 'fold' ? 'fold' : normalizedAction === 'call' ? 'call' : 'raise'
                 });
                 setLastSignature(result.signature);
+                if (autoWalletOps && chipMint && (normalizedAction === 'call' || normalizedAction === 'raise')) {
+                    const hostKey = resolveHostKey();
+                    if (!hostKey) {
+                        setOnChainStatus('Host public key is required for chip transfer');
+                        return;
+                    }
+                    const treasuryKey = resolveTreasuryKey();
+                    const chipAmount = amountLamports;
+                    setOnChainStatus('Paying bet with chips...');
+                    const payment = await payBetChips({
+                        connection,
+                        wallet,
+                        mint: chipMint,
+                        host: treasuryKey ?? hostKey,
+                        amount: chipAmount
+                    });
+                    if (payment.signature) {
+                        setTxEntryPayment(payment.signature);
+                    }
+                    await refreshChipBalance(chipMint, publicKey);
+                }
                 setOnChainStatus('Bet sent on-chain');
                 await refreshOnChainState(onChainGamePda, onChainPlayerPda);
-                const newState = handlePlayerAction(gameState, myPlayerId, action, amount);
-                setGameState(newState);
             } catch (error) {
-                setOnChainStatus(formatError(error));
+                const errorMsg = formatError(error);
+                console.error('[UserAction] Error:', errorMsg);
+                setOnChainStatus(`❌ ${errorMsg}`);
+                setShowingError(true);
+                // Clear error after 10 seconds
+                setTimeout(() => setShowingError(false), 10000);
+            } finally {
+                setBetInFlight(false);
             }
         })();
     };
@@ -334,6 +870,235 @@ export default function App() {
   const handleNextHand = () => {
       setHandStarted(true);
       setGameState(prev => startNewHand(prev));
+  };
+
+  const handleNextHandOnChain = async () => {
+      if (!programId || !connected || !publicKey || !anchorWallet || !onChainGamePda) {
+          handleNextHand();
+          return;
+      }
+
+      try {
+          const programKey = new PublicKey(programId);
+          const gameAccount = await fetchGame({ connection, wallet: anchorWallet, programId: programKey, gamePda: onChainGamePda });
+          const statusKey = getStatusKey(gameAccount.status).toLowerCase();
+          const shouldResolve = statusKey === 'showdown' || statusKey === 'finished';
+          setOnChainStatus(shouldResolve ? 'Queueing MPC showdown...' : 'Resetting hand on-chain...');
+          const remainingPlayerStates = (gameAccount.players ?? [])
+              .map((playerKey: string | PublicKey) => {
+                  try {
+                      return typeof playerKey === 'string' ? new PublicKey(playerKey) : playerKey;
+                  } catch {
+                      return null;
+                  }
+              })
+              .filter((key): key is PublicKey => Boolean(key))
+              .map((playerKey) => derivePlayerStatePda(programKey, onChainGamePda, playerKey)[0]);
+
+                    const result = shouldResolve
+                            ? await queueEvaluateHand({
+                                    connection,
+                                    wallet: anchorWallet,
+                                    programId: programKey,
+                                    gamePda: onChainGamePda,
+                                    clusterOffset,
+                                    remainingPlayerStates,
+                                    mxeNonce: BigInt('0x' + Array.from(crypto.getRandomValues(new Uint8Array(16))).map(b => b.toString(16).padStart(2, '0')).join('')),
+                                })
+                            : await resetHand({
+                                    connection,
+                                    wallet: anchorWallet,
+                                    programId: programKey,
+                                    gamePda: onChainGamePda,
+                                    remainingPlayerStates,
+                                });
+          setLastSignature(result.signature);
+          setOnChainStatus(shouldResolve ? 'Showdown queued. Waiting for MPC...' : 'Hand reset. Start a new hand.');
+          setHandStarted(false);
+          setGameState(initializeLobby());
+          setLobbyStatus(shouldResolve ? 'Showdown queued. Waiting for MPC...' : 'Hand reset. Seat players and start hand.');
+      } catch (error) {
+          setOnChainStatus(formatError(error));
+      }
+  };
+
+  const handleStartHandMpc = async () => {
+      setMxeNotReady(false);
+      if (!playersSeated) {
+          setLobbyStatus('Seat players first');
+          return;
+      }
+
+      if (!programId || !connected || !publicKey || !anchorWallet || !onChainGamePda) {
+          setLobbyStatus('Complete private entry before starting a hand.');
+          return;
+      }
+
+      if (botsEnabled) {
+          try {
+              const programKey = new PublicKey(programId);
+              setLobbyStatus('Waiting for bots to join...');
+              const deadline = Date.now() + 30000;
+              let lastPlayers = 0;
+              let statusKey = '';
+              while (Date.now() < deadline) {
+                  const gameAccount = await fetchGame({
+                      connection,
+                      wallet: anchorWallet,
+                      programId: programKey,
+                      gamePda: onChainGamePda
+                  });
+                  const players = gameAccount.players ?? [];
+                  lastPlayers = players.length;
+                  statusKey = getStatusKey(gameAccount.status).toLowerCase();
+                  const waiting = statusKey === 'waitingforplayers' || statusKey === 'waiting_for_players';
+                  if (waiting && players.length >= seatedPlayers) {
+                      break;
+                  }
+                  await sleep(2000);
+              }
+              const waiting = statusKey === 'waitingforplayers' || statusKey === 'waiting_for_players';
+              if (!waiting || lastPlayers < seatedPlayers) {
+                  setLobbyStatus('Bots still joining. Make sure bot worker is running, then try again.');
+                  return;
+              }
+          } catch (error) {
+              setLobbyStatus(`Bot check failed: ${formatError(error)}`);
+              return;
+          }
+      }
+
+      try {
+          const programKey = new PublicKey(programId);
+          const resolvedPlayerPda = onChainPlayerPda ?? derivePlayerStatePda(programKey, onChainGamePda, publicKey)[0];
+
+          try {
+              await fetchPlayerState({ connection, wallet: anchorWallet, programId: programKey, playerStatePda: resolvedPlayerPda });
+          } catch (error) {
+              const message = formatError(error);
+              if (message.includes('AccountDiscriminatorMismatch') || message.includes('Invalid account discriminator')) {
+                  await repairPlayerState({
+                      connection,
+                      wallet: anchorWallet,
+                      programId: programKey,
+                      gamePda: onChainGamePda,
+                      playerStatePda: resolvedPlayerPda
+                  });
+              } else {
+                  throw error;
+              }
+          }
+
+          if (!clientKeyRef.current) {
+              ensureClientKeypair();
+          }
+
+          setLobbyStatus('Queueing MPC shuffle & deal...');
+
+          // Generate random seed for shuffle and nonce for client encryption
+          const seedBytes = crypto.getRandomValues(new Uint8Array(16));
+          const shuffleSeed = BigInt('0x' + Array.from(seedBytes).map(b => b.toString(16).padStart(2, '0')).join(''));
+          
+          const nonceBytes = crypto.getRandomValues(new Uint8Array(16));
+          const clientNonce = BigInt('0x' + Array.from(nonceBytes).map(b => b.toString(16).padStart(2, '0')).join(''));
+
+          const result = await queueShuffleAndDealCardsV3({
+              connection,
+              wallet: anchorWallet,
+              programId: programKey,
+              gamePda: onChainGamePda,
+              gameId: onChainGameId,
+              clusterOffset,
+              playerStatePda: resolvedPlayerPda,
+              clientPubkey: clientKeyRef.current,
+              shuffleSeed,
+              clientNonce
+          });
+          setLastSignature(result.signature);
+          setOnChainStatus('MPC shuffle queued');
+          setHandStarted(true);
+          setGameState(prev => {
+              const next = startNewHand(prev);
+              return {
+                  ...next,
+                  communityCards: [],
+                  encryptedCommunityCards: 0,
+                  players: next.players.map((player) => ({
+                      ...player,
+                      cards: [undefined, undefined]
+                  })),
+                  lastAction: 'MPC shuffle queued'
+              };
+          });
+          // Poll on-chain game state to reflect encrypted cards after callback
+          const pollStart = Date.now();
+          while (Date.now() - pollStart < 120000) {
+              const [gameAccount, playerAccount] = await Promise.all([
+                  fetchGame({ connection, wallet: anchorWallet, programId: programKey, gamePda: onChainGamePda }),
+                  fetchPlayerState({ connection, wallet: anchorWallet, programId: programKey, playerStatePda: onChainPlayerPda ?? derivePlayerStatePda(programKey, onChainGamePda, publicKey)[0] })
+              ]);
+              if (gameAccount.communityCardsLen > 0 || playerAccount.handLen > 0) {
+                  const encryptedCount = Math.max(0, Math.min(5, Math.ceil(gameAccount.communityCardsLen / 80)));
+                  let revealedCommunity: Card[] = [];
+                  if (clientPrivateKeyRef.current && gameAccount.communityCardsData?.length) {
+                      const decodedList = decodeSharedEncryptedStructs(gameAccount.communityCardsData);
+                      revealedCommunity = decodedList.map((decoded) => {
+                          const sharedSecret = x25519.getSharedSecret(clientPrivateKeyRef.current as Uint8Array, decoded.encryptionKey);
+                          const cipher = new RescueCipher(sharedSecret);
+                          const plain = cipher.decrypt(decoded.ciphertexts, decoded.nonce);
+                          const cardValue = Number(plain[0] % 256n);
+                          return cardFromIndex(cardValue);
+                      });
+                  }
+                  setGameState((prev) => ({
+                      ...prev,
+                      communityCards: revealedCommunity,
+                      encryptedCommunityCards: revealedCommunity.length > 0 ? 0 : encryptedCount
+                  }));
+                  if (playerAccount.handLen > 0 && clientPrivateKeyRef.current) {
+                      const decodedList = decodeSharedEncryptedStructs(playerAccount.handData);
+                      if (decodedList.length > 0) {
+                          const revealedHand = decodedList.map((decoded) => {
+                              const sharedSecret = x25519.getSharedSecret(clientPrivateKeyRef.current as Uint8Array, decoded.encryptionKey);
+                              const cipher = new RescueCipher(sharedSecret);
+                              const plain = cipher.decrypt(decoded.ciphertexts, decoded.nonce);
+                              const cardValue = Number(plain[0] % 256n);
+                              return cardFromIndex(cardValue);
+                          }).slice(0, 2);
+                          setGameState((prev) => ({
+                              ...prev,
+                              players: prev.players.map((player) =>
+                                  player.id === myPlayerId ? { ...player, cards: [revealedHand[0], revealedHand[1]] } : player
+                              )
+                          }));
+                      }
+                  }
+                  break;
+              }
+              await new Promise(resolve => setTimeout(resolve, 3000));
+          }
+          setLobbyStatus('Hand started (MPC queued, encrypted card visible)');
+      } catch (error) {
+          const message = formatError(error);
+          if (message.includes('MxeKeysNotSet')) {
+              setMxeNotReady(true);
+              setLobbyStatus('⚠️ MXE keys not set on devnet yet. Wait and retry.');
+              return;
+          }
+          if (message.includes('ComputationDefinitionNotCompleted')) {
+              setLobbyStatus('⚠️ MPC shuffle circuit not finalized. Run scripts/upload-circuits.ts for shuffle_and_deal_cards_v3 and finalize CompDef.');
+              return;
+          }
+          if (message.includes('Computation definition not initialized')) {
+              setLobbyStatus('⚠️ MPC shuffle circuit not initialized. Run scripts/init-devnet.ts or upload/finalize CompDef.');
+              return;
+          }
+          if (message.includes('AccountDiscriminatorMismatch') || message.includes('Invalid account discriminator')) {
+              setLobbyStatus('⚠️ Player state corrupted. Click Reset Hand and Start Hand again.');
+              return;
+          }
+          setLobbyStatus(message);
+      }
   };
 
     const seatLobbyPlayers = () => {
@@ -351,8 +1116,8 @@ export default function App() {
                     chips: seated ? (index === 0 ? heroChips : tableBuyIn) : 0,
                     isFolded: !seated,
                     isActive: false,
-                    currentBet: 0,
-                    cards: []
+                    currentBet: 0
+                    // Don't reset cards here - keep existing cards if any
                 };
             });
             return {
@@ -368,31 +1133,38 @@ export default function App() {
 
     const handlePrivateEntry = async () => {
         if (!programId) {
-            setEntryStatus('Program ID not set');
+            updateEntryStatus('Program ID not set');
             return;
         }
         if (!connected || !publicKey || !anchorWallet) {
-            setEntryStatus('Connect wallet to request private entry');
+            updateEntryStatus('Connect wallet to request private entry');
             return;
         }
 
         try {
-            if (!clientKeyRef.current) {
-                const privateKey = x25519.utils.randomPrivateKey();
-                clientKeyRef.current = x25519.getPublicKey(privateKey);
-            }
+              if (!clientKeyRef.current) {
+                  ensureClientKeypair();
+              }
 
             const programKey = new PublicKey(programId);
-            const hostKey = getHostPublicKey() ?? publicKey;
+            const hostKey = resolveHostKey();
             if (!hostKey) {
-                setEntryStatus('Host public key is required');
+                updateEntryStatus('Host public key is required');
                 return;
             }
+            const treasuryKey = resolveTreasuryKey();
             const gamePda = onChainGamePda ?? deriveGamePda(programKey, hostKey, onChainGameId)[0];
             setOnChainGamePda(gamePda);
 
-            setEntryStatus('Creating private entry state...');
+            updateEntryStatus('Creating private entry state...');
             let playerStatePda = onChainPlayerPda;
+            const derivedPlayerState = derivePlayerStatePda(programKey, gamePda, publicKey)[0];
+            if (!playerStatePda) {
+                const existing = await connection.getAccountInfo(derivedPlayerState);
+                if (existing) {
+                    playerStatePda = derivedPlayerState;
+                }
+            }
             if (!playerStatePda) {
                 try {
                     const initResult = await initPlayerState({
@@ -408,6 +1180,7 @@ export default function App() {
                     if (!message.toLowerCase().includes('already in use')) {
                         throw error;
                     }
+                    playerStatePda = derivePlayerStatePda(programKey, gamePda, publicKey)[0];
                 }
             }
 
@@ -427,35 +1200,96 @@ export default function App() {
                 throw new Error('Mint chips first');
             }
 
-            setEntryStatus('Paying entry fee with chips...');
-            const payment = await payEntryFee({
-                connection,
-                wallet,
-                mint: chipMint,
-                host: hostKey,
-                amount: chipAmount
-            });
-            setTxEntryPayment(payment.signature);
+            if (!entryPaymentDone) {
+                updateEntryStatus('Paying entry fee with chips...');
+                const payment = await payEntryFee({
+                    connection,
+                    wallet,
+                    mint: chipMint,
+                    host: treasuryKey ?? hostKey,
+                    amount: chipAmount
+                });
+                setTxEntryPayment(payment.signature);
+                setEntryPaymentDone(true);
+                setChipBalance((prev) => {
+                    const current = Number(prev) || 0;
+                    const next = Math.max(0, current - chipAmount);
+                    return String(next);
+                });
+                // Don't refresh balance immediately - Solana tx may not be confirmed yet
+                // Balance will update on next manual refresh
+            }
 
-            setEntryStatus('Queueing MPC entry proof...');
+            if (!clientKeyRef.current) {
+                ensureClientKeypair();
+            }
+
+            // Generate random nonce for client encryption
+            const nonceBytes = crypto.getRandomValues(new Uint8Array(16));
+            const clientNonce = BigInt('0x' + Array.from(nonceBytes).map(b => b.toString(16).padStart(2, '0')).join(''));
+
+            updateEntryStatus('Queueing MPC entry proof...');
             const queueResult = await queueProveEntryFee({
                 connection,
                 wallet: anchorWallet,
                 programId: programKey,
                 playerStatePda,
                 clusterOffset,
-                clientPubkey: clientKeyRef.current
+                clientPubkey: clientKeyRef.current,
+                entryFee: BigInt(tableBuyIn),
+                clientNonce
             });
             setLastSignature(queueResult.signature);
             setTxEntryQueue(queueResult.signature);
-            setEntryStatus('Entry proof queued. Wait for MPC confirmation.');
+            updateEntryStatus('Entry proof queued. Waiting for MPC callback...');
             setEntryQueued(true);
+
+            // Auto-wait for MPC callback and complete join flow for host
+            updateEntryStatus('Waiting for MPC callback confirmation...');
+            const entryPaidConfirmed = await waitForEntryPaid({
+                connection,
+                wallet: anchorWallet,
+                programId: programKey,
+                playerStatePda,
+                timeoutMs: 120000,
+                pollIntervalMs: 3000,
+                onStatusUpdate: (status) => updateEntryStatus(status)
+            });
+
+            if (entryPaidConfirmed) {
+                // If user created the game, they are the host and already in players list
+                if (txCreateGame) {
+                    try {
+                        await devnetSyncChips({
+                            connection,
+                            wallet: anchorWallet,
+                            programId: programKey,
+                            gamePda,
+                            player: publicKey,
+                            amount: tableBuyIn
+                        });
+                    } catch (syncError) {
+                        console.warn('[Private Entry] devnet sync chips failed', syncError);
+                    }
+                    setTxJoinGame('host-mpc-verified');
+                    updateEntryStatus('✓ MPC verified! Ready to enter table.');
+                } else {
+                    // Non-host needs to call joinGame
+                    updateEntryStatus('MPC verified. Click Join Game to enter.');
+                }
+            } else {
+                updateEntryStatus('⚠️ MPC callback timeout. Try Demo Mode or wait.');
+            }
         } catch (error) {
             const message = formatError(error);
             if (message.includes('ComputationDefinitionNotCompleted')) {
-                setEntryStatus('Computation definition not completed. Run scripts/init-devnet.ts');
+                updateEntryStatus('⚠️ MPC not ready on devnet. Entry payment done. Try again later.');
+                setEntryPaymentDone(true);
+            } else if (message.includes('MxeKeysNotSet')) {
+                updateEntryStatus('⚠️ MXE keys are not set on devnet yet. Try again later.');
+                setEntryPaymentDone(true);
             } else {
-                setEntryStatus(message);
+                updateEntryStatus(message);
             }
         }
     };
@@ -465,24 +1299,33 @@ export default function App() {
         setChipBalance(balance);
     };
 
-    const handleMintChips = async () => {
+    const handleMintChips = async (bundleMultiplier = 1) => {
         if (!connected || !publicKey) {
             setChipStatus('Connect wallet to mint chips');
             return;
         }
 
-        const hostKey = getHostPublicKey() ?? publicKey;
+        if (chipMintEnv && chipMint && chipMintEnv !== chipMint.toBase58()) {
+            setChipStatus('Chip mint mismatch; check VITE_CHIP_MINT');
+            return;
+        }
+
+        const hostKey = resolveHostKey();
         if (!hostKey) {
             setChipStatus('Host public key is required');
             return;
         }
 
+        const multiplier = Math.max(1, Math.min(4, Math.round(bundleMultiplier)));
+        const bundlePriceLamports = chipBundlePriceLamports * multiplier;
+        const chipAmount = 5_000 * multiplier;
+
         try {
-            setChipStatus('Paying 0.1 SOL for 5000 chips...');
+            setChipStatus(`Paying ${(0.1 * multiplier).toFixed(1)} SOL for ${chipAmount} chips...`);
             const paymentTx = new Transaction().add(SystemProgram.transfer({
                 fromPubkey: publicKey,
                 toPubkey: hostKey,
-                lamports: chipBundlePriceLamports
+                lamports: bundlePriceLamports
             }));
             const paymentSig = await wallet.sendTransaction(paymentTx, connection);
             await connection.confirmTransaction(paymentSig, 'confirmed');
@@ -492,7 +1335,7 @@ export default function App() {
             const mint = chipMint ?? (await getOrCreateMint(connection, wallet));
             setChipMint(mint);
             setChipStatus('Minting chips...');
-            const { signature } = await mintChips({ connection, wallet, mint, amount: 5_000 });
+            const { signature } = await mintChips({ connection, wallet, mint, amount: chipAmount });
             setLastSignature(signature);
             setTxChipMint(signature);
             await refreshChipBalance(mint, publicKey);
@@ -569,16 +1412,49 @@ export default function App() {
                             <a className="ml-2 text-neon-blue/80 hover:text-neon-blue" href={`https://explorer.solana.com/tx/${txJoinGame}?cluster=${cluster ?? 'devnet'}`} target="_blank" rel="noreferrer">view</a>
                         )}</div>
                     </div>
+                    {(entryStatus || onChainStatus) && (
+                        <div className="mb-4 space-y-1 text-[11px]">
+                            {entryStatus && (
+                                <div className="text-purple-200/80">{entryStatus}</div>
+                            )}
+                            {isInOnChainPlayers && mpcEncryptedPending && (
+                                <div className="text-amber-200/80">MPC waiting: encrypted cards/community pending.</div>
+                            )}
+                            {onChainStatus && (
+                                <div className="text-white/70">{onChainStatus}</div>
+                            )}
+                        </div>
+                    )}
+                    {isInOnChainPlayers && mpcEncryptedPending && !entryStatus && !onChainStatus && (
+                        <div className="mb-4 text-[11px] text-amber-200/80">
+                            MPC waiting: encrypted cards/community pending.
+                        </div>
+                    )}
+                    {onChainGamePda && (
+                        <div className="mb-4 text-[11px] text-amber-200/80 border border-amber-300/30 rounded-md px-3 py-2 bg-black/40">
+                            Demo Notice: Devnet MPC callbacks can be delayed. UI uses fallback to keep the game flowing.
+                        </div>
+                    )}
+                    <div className="mb-4 text-[10px] text-white/60 space-y-1">
+                        <div>Program: {programId ?? 'missing'}</div>
+                        <div>Cluster offset: {clusterOffset}</div>
+                        <div>RPC: {rpcUrl ?? 'default devnet'}</div>
+                    </div>
                     <div className="flex flex-col gap-3">
                         <WalletMultiButton className="!bg-neon-blue/20 !text-neon-blue !border !border-neon-blue/40 hover:!bg-neon-blue/30 !rounded-full !px-4 !py-2" />
                         <div className="flex flex-col gap-2 text-xs text-white/70">
                             <div>Chip balance: {chipBalance}</div>
-                            <button
-                                onClick={() => void handleMintChips()}
-                                className="rounded-full bg-amber-500/20 text-amber-100 border border-amber-400/40 hover:bg-amber-500/30 px-4 py-2"
-                            >
-                                Buy 5000 chips (0.1 SOL)
-                            </button>
+                            <div className="grid grid-cols-2 gap-2">
+                                {[1, 2, 3, 4].map((multiplier) => (
+                                    <button
+                                        key={multiplier}
+                                        onClick={() => void handleMintChips(multiplier)}
+                                        className="rounded-full bg-amber-500/20 text-amber-100 border border-amber-400/40 hover:bg-amber-500/30 px-4 py-2"
+                                    >
+                                        Buy {5_000 * multiplier} chips ({(0.1 * multiplier).toFixed(1)} SOL)
+                                    </button>
+                                ))}
+                            </div>
                             {chipStatus && <div className="text-[10px] text-amber-200/80">{chipStatus}</div>}
                         </div>
                         <div className="flex flex-wrap gap-2 justify-center">
@@ -596,6 +1472,15 @@ export default function App() {
                             ))}
                         </div>
                         <div className="text-[10px] text-white/60">Selected table: {tableBuyIn} chips</div>
+                        <div className="flex items-center gap-2 justify-center">
+                            <label className="text-[10px] text-white/60">Game ID:</label>
+                            <input
+                                type="number"
+                                value={onChainGameId}
+                                onChange={(e) => setOnChainGameId(Math.max(0, Number(e.target.value) || 0))}
+                                className="w-32 px-2 py-1 rounded bg-black/40 border border-white/20 text-white text-[10px]"
+                            />
+                        </div>
                         <div className="flex flex-wrap gap-2 justify-center">
                             <button
                                 onClick={() => void handleCreateGameOnChain()}
@@ -616,29 +1501,49 @@ export default function App() {
                                 Join Game
                             </button>
                         </div>
-                        <button
-                            onClick={() => {
-                                const balanceNumber = Number(chipBalance) || 0;
-                                if (!connected || !publicKey) {
-                                    setLobbyStatus('Connect wallet first');
-                                    return;
-                                }
-                                if (!chipMint || balanceNumber < tableBuyIn) {
-                                    setLobbyStatus('Buy enough chips before entering');
-                                    return;
-                                }
-                                if (!entryQueued) {
-                                    setLobbyStatus('Complete Private Entry before entering');
-                                    return;
-                                }
-                                setInGame(true);
-                                setHandStarted(false);
-                                setGameState(initializeLobby());
-                            }}
-                            className={`w-full rounded-full bg-gradient-to-r from-neon-blue to-neon-pink text-black font-bold py-3 tracking-widest uppercase text-xs ${entryQueued ? '' : 'opacity-60 cursor-not-allowed'}`}
-                        >
-                            Enter Table
-                        </button>
+                        {(() => {
+                            const balanceNumber = Number(chipBalance) || 0;
+                            const hasJoinedGame = Boolean(txJoinGame);
+                            const entryPaidCheck = Boolean(onChainPlayer?.entryPaid ?? (onChainPlayer as any)?.entry_paid);
+                            // ALL conditions must be true: joined game AND MPC entry paid
+                            const canEnterTable = Boolean(
+                                connected
+                                && publicKey
+                                && chipMint
+                                && balanceNumber >= tableBuyIn
+                                && hasJoinedGame
+                                && entryPaidCheck
+                            );
+                            return (
+                                <button
+                                    onClick={() => {
+                                        if (!connected || !publicKey) {
+                                            setLobbyStatus('Connect wallet first');
+                                            return;
+                                        }
+                                        if (!chipMint || balanceNumber < tableBuyIn) {
+                                            setLobbyStatus('Buy enough chips before entering');
+                                            return;
+                                        }
+                                        if (!hasJoinedGame) {
+                                            setLobbyStatus('Complete Join Game first');
+                                            return;
+                                        }
+                                        if (!entryPaidCheck) {
+                                            setLobbyStatus('MPC entry proof not confirmed yet');
+                                            return;
+                                        }
+                                        setInGame(true);
+                                        setHandStarted(false);
+                                        setGameState(initializeLobby());
+                                    }}
+                                    className={`w-full rounded-full bg-gradient-to-r ${canEnterTable ? 'from-neon-blue to-neon-pink' : 'from-gray-600 to-gray-700'} text-black font-bold py-3 tracking-widest uppercase text-xs ${canEnterTable ? '' : 'opacity-40 cursor-not-allowed'}`}
+                                    disabled={!canEnterTable}
+                                >
+                                    Enter Table {!hasJoinedGame ? '(Join first)' : !entryPaidCheck ? '(MPC pending)' : ''}
+                                </button>
+                            );
+                        })()}
                     </div>
                     <div className="mt-6 text-xs text-white/60">
                         Demo mode: bots are {botsEnabled ? 'enabled' : 'disabled'}.
@@ -700,7 +1605,7 @@ export default function App() {
           </div>
 
           <div className="absolute top-28 right-6 pointer-events-none hidden md:block">
-              <div className="text-[10px] px-3 py-2 rounded-xl bg-black/60 border border-white/10 text-white/70 space-y-1">
+              <div className="text-[10px] px-3 py-2 rounded-xl bg-black/60 border border-white/10 text-white/70 space-y-1 pointer-events-auto">
                   <div className="font-semibold text-white/80">Tx Status</div>
                   <div>Buy: {txChipPurchase ? 'ok' : '--'}</div>
                   <div>Mint: {txChipMint ? 'ok' : '--'}</div>
@@ -708,6 +1613,22 @@ export default function App() {
                   <div>Entry pay: {txEntryPayment ? 'ok' : '--'}</div>
                   <div>MPC: {txEntryQueue ? 'ok' : '--'}</div>
                   <div>Join: {txJoinGame ? 'ok' : '--'}</div>
+                  <div className="border-t border-white/20 pt-1 mt-1">
+                      <div>Status: {getStatusKey(onChainGame?.status) || 'none'}</div>
+                      <div>Players: {onChainGame?.players?.length ?? 0}</div>
+                      <div>Turn: {onChainGame?.currentPlayerIndex ?? -1}</div>
+                      <div>My idx: {myOnChainIndex}</div>
+                      <div>My turn: {isMyOnChainTurn ? 'YES' : 'no'}</div>
+                      <div>Hand started: {handStarted ? 'YES' : 'no'}</div>
+                  </div>
+                  {(getStatusKey(onChainGame?.status) === 'Showdown' || getStatusKey(onChainGame?.status) === 'Finished') && (
+                      <button
+                          onClick={() => void handleNextHandOnChain()}
+                          className="mt-2 w-full rounded bg-emerald-500/20 text-emerald-200 border border-emerald-400/40 py-1 text-[9px] font-bold tracking-widest uppercase"
+                      >
+                          {getStatusKey(onChainGame?.status) === 'Showdown' ? 'Resolve Showdown' : 'Reset Hand'}
+                      </button>
+                  )}
               </div>
           </div>
 
@@ -792,13 +1713,17 @@ export default function App() {
                         />
                     </label>
                     <label className="flex items-center gap-2 text-[10px] text-white/70">
-                        Buy-in (lamports)
+                        Buy-in (chips)
                         <input
                             type="number"
                             min={0}
                             step={1000}
                             value={buyInLamports}
-                            onChange={(event) => setBuyInLamports(Math.max(0, Number(event.target.value) || 0))}
+                            onChange={(event) => {
+                                const value = Math.max(0, Number(event.target.value) || 0);
+                                setBuyInLamports(value);
+                                setTableBuyIn(value);
+                            }}
                             className="w-32 rounded bg-black/40 border border-white/10 px-2 py-1 text-white/90"
                         />
                     </label>
@@ -859,6 +1784,11 @@ export default function App() {
                         {onChainStatus}
                     </div>
                 )}
+                {mpcEncryptedPending && (
+                    <div className="pointer-events-auto mt-2 text-[10px] text-amber-200/80">
+                        MPC encrypted cards received. Reveal/decrypt UI not implemented yet.
+                    </div>
+                )}
                 {chipMint && (
                     <div className="pointer-events-auto mt-1 text-[10px] text-amber-200/80">
                         Chip balance: {chipBalance}
@@ -890,6 +1820,12 @@ export default function App() {
       <main className="h-screen w-screen flex items-center justify-center p-4 pt-16 pb-32 overflow-hidden perspective-[1200px]">
          <PokerTable gameState={gameState} myPlayerId={myPlayerId} showHeroCards={showMyCards} />
 
+         {onChainGamePda && (
+             <div className="fixed top-16 left-1/2 -translate-x-1/2 bg-black/60 backdrop-blur-md px-4 py-2 rounded-full border border-amber-300/40 text-[11px] text-amber-200/80 shadow-lg z-40">
+                 Demo Notice: Devnet MPC callbacks can be delayed. UI uses fallback to keep the game flowing.
+             </div>
+         )}
+
                  {!handStarted && (
                         <div className="absolute inset-0 z-40 flex items-center justify-center pointer-events-none">
                             <div className="pointer-events-auto text-center bg-black/70 border border-white/10 rounded-2xl px-8 py-6 shadow-[0_0_40px_rgba(0,0,0,0.5)]">
@@ -913,20 +1849,22 @@ export default function App() {
                                         Seat Players
                                     </button>
                                     <button
-                                        onClick={() => {
-                                            if (!playersSeated) {
-                                                setLobbyStatus('Seat players first');
-                                                return;
-                                            }
-                                            setHandStarted(true);
-                                            setGameState(prev => startNewHand(prev));
-                                        }}
-                                        className={`bg-gradient-to-b from-neon-blue to-blue-600 hover:from-cyan-300 hover:to-blue-500 text-black font-display font-bold text-lg px-8 py-3 rounded-full shadow-[0_0_40px_rgba(0,240,255,0.5)] border border-white/20 transition-all ${playersSeated ? '' : 'opacity-60 cursor-not-allowed'}`}
+                                        onClick={() => void handleStartHandMpc()}
+                                        className={`bg-gradient-to-b from-neon-blue to-blue-600 hover:from-cyan-300 hover:to-blue-500 text-black font-display font-bold text-lg px-8 py-3 rounded-full shadow-[0_0_40px_rgba(0,240,255,0.5)] border border-white/20 transition-all ${playersSeated && !mxeNotReady ? '' : 'opacity-60 cursor-not-allowed'}`}
+                                        disabled={!playersSeated || mxeNotReady}
                                     >
                                         Start Hand
                                     </button>
                                     {lobbyStatus && (
                                         <div className="text-[10px] text-amber-200/80">{lobbyStatus}</div>
+                                    )}
+                                    {mxeNotReady && (
+                                        <button
+                                            onClick={() => setMxeNotReady(false)}
+                                            className="text-[10px] text-emerald-200/80 underline"
+                                        >
+                                            Retry MPC
+                                        </button>
                                     )}
                                 </div>
                             </div>
@@ -938,38 +1876,52 @@ export default function App() {
             <div className="absolute inset-0 z-50 flex items-center justify-center pointer-events-none">
                 <div className="pointer-events-auto text-center animate-in fade-in zoom-in duration-300">
                     <button 
-                        onClick={handleNextHand}
+                        onClick={handleNextHandOnChain}
                         className="bg-gradient-to-b from-neon-blue to-blue-600 hover:from-cyan-300 hover:to-blue-500 text-black font-display font-bold text-xl px-10 py-4 rounded-full shadow-[0_0_50px_rgba(0,240,255,0.5)] border-2 border-white/20 transition-all flex items-center gap-3 transform hover:scale-105 active:scale-95"
                     >
                         <RotateCcw className="w-6 h-6" />
                         DEAL NEXT HAND
                     </button>
                 </div>
+                        </div>
+                 )}
+            </main>
+
+            {/* Controls */}
+            {handStarted && myPlayer && !myPlayer.isFolded && myPlayer.isActive && !gameState.winners && (!mpcEncryptedPending || (Boolean(onChainGame) && isMyOnChainTurn)) && (
+                <BetControls
+                    currentCallAmount={gameState.currentBet - myPlayer.currentBet}
+                    currentTotalBet={gameState.currentBet}
+                    minRaise={gameState.minRaise}
+                    potAmount={gameState.pot}
+                    userChips={myPlayer.chips}
+                    onAction={handleUserAction}
+                    disabled={betInFlight || (Boolean(onChainGame) && !isMyOnChainTurn)}
+                />
+            )}
+
+            {showMpcWaiting && (
+                <div className="fixed top-6 left-1/2 -translate-x-1/2 bg-black/60 backdrop-blur-md px-4 py-2 rounded-full border border-amber-300/40 text-[11px] text-amber-200/80 shadow-lg z-40">
+                    MPC waiting: encrypted cards/community pending.
+                </div>
+            )}
+
+            {/* Waiting Indicator */}
+            {!myPlayer?.isActive && !myPlayer?.isFolded && !gameState.winners && gameState.players.some((p) => p.isActive) && (
+                <div className="fixed bottom-32 left-1/2 -translate-x-1/2 bg-black/60 backdrop-blur-md px-6 py-2 rounded-full border border-neon-blue/20 flex items-center gap-3 shadow-xl z-40">
+                    <div className="w-4 h-4 border-2 border-neon-blue border-t-transparent rounded-full animate-spin" />
+                    <span className="font-display text-sm tracking-widest text-neon-blue">OPPONENTS THINKING</span>
+                </div>
+            )}
+
+            <div className="fixed bottom-24 right-6 z-50 pointer-events-auto">
+                <button
+                    onClick={() => void handleNextHandOnChain()}
+                    className="rounded-full bg-emerald-500/20 text-emerald-200 border border-emerald-400/40 px-4 py-2 text-[11px] font-bold tracking-widest uppercase shadow-lg"
+                >
+                    {getStatusKey(onChainGame?.status) === 'Showdown' ? 'Resolve Showdown' : 'Reset Hand'}
+                </button>
             </div>
-         )}
-      </main>
-
-    {/* Controls */}
-      {handStarted && myPlayer && !myPlayer.isFolded && myPlayer.isActive && !gameState.winners && (
-          <BetControls 
-            currentCallAmount={gameState.currentBet - myPlayer.currentBet}
-            currentTotalBet={gameState.currentBet}
-            minRaise={gameState.minRaise}
-            potAmount={gameState.pot}
-            userChips={myPlayer.chips}
-            onAction={handleUserAction}
-          />
-      )}
-      
-      {/* Waiting Indicator */}
-      {(!myPlayer?.isActive && !myPlayer?.isFolded && !gameState.winners && gameState.players.some(p => p.isActive)) && (
-          <div className="fixed bottom-32 left-1/2 -translate-x-1/2 bg-black/60 backdrop-blur-md px-6 py-2 rounded-full border border-neon-blue/20 flex items-center gap-3 shadow-xl z-40">
-              <div className="w-4 h-4 border-2 border-neon-blue border-t-transparent rounded-full animate-spin" />
-              <span className="font-display text-sm tracking-widest text-neon-blue">OPPONENTS THINKING</span>
-          </div>
-      )}
-    </div>
-  );
-}
-
+        </div>
+    );
 }

@@ -53,51 +53,52 @@ export const PlayerAvatar: React.FC<PlayerAvatarProps> = ({ player, positionStyl
       {/* Cards (if visible) */}
       <div className={`absolute ${cardPositionClass} w-32 h-24 flex items-center justify-center pointer-events-none perspective-500`}>
          <AnimatePresence>
-            {!player.isFolded && (player.cards || [undefined, undefined]).map((card, idx) => (
+            {!player.isFolded && (player.cards || [undefined, undefined]).map((card, idx) => {
+                // Use stable key based on card value to prevent re-animation
+                const cardKey = card ? `${card.suit}-${card.rank}-${idx}` : `back-${idx}`;
+                return (
                 <motion.div
-                    key={`card-${idx}`}
+                    key={cardKey}
                     className="absolute"
                     initial={{ 
-                        y: -300, // Start further out
+                        y: -300,
                         scale: 0.5, 
-                        scaleY: 2, // Extreme stretch for motion blur
+                        scaleY: 2,
                         opacity: 0,
                         rotateZ: (idx - 0.5) * 10,
-                        filter: "blur(10px)", // Blur effect
+                        filter: "blur(10px)",
                         boxShadow: "0 0 50px rgba(0, 240, 255, 0)"
                     }}
                     animate={{ 
                         y: 0, 
                         opacity: 1, 
                         scale: 1,
-                        scaleY: 1, // Snap back to normal
-                        // Increased spread for readability of back card
+                        scaleY: 1,
                         rotateZ: (idx - 0.5) * 12, 
-                        x: (idx - 0.5) * 35, // Significantly increased x-offset to reveal back card index
+                        x: (idx - 0.5) * 35,
                         filter: "blur(0px)",
-                        // Subtle flash of blue glow on arrival
-                        boxShadow: ["0 0 50px rgba(0, 240, 255, 0.8)", "0 0 0px rgba(0, 0, 0, 0)"] 
+                        boxShadow: "0 0 0px rgba(0, 0, 0, 0)"
                     }}
                     exit={{ 
-                        y: foldY, // Throw towards center
+                        y: foldY,
                         opacity: 0, 
                         scale: 0.5, 
-                        rotateZ: (Math.random() * 60) - 30, // Random spin
+                        rotateZ: (Math.random() * 60) - 30,
                         transition: { duration: 0.4, ease: "backIn" }
                     }}
                     transition={{ 
                         type: "spring", 
                         stiffness: 350, 
                         damping: 25,
-                        delay: idx * 0.15 // Slightly more stagger
+                        delay: idx * 0.15
                     }}
                     style={{ 
                         transformOrigin: 'bottom center',
                         left: '50%',
                         top: '50%',
-                        marginLeft: '-1.75rem', // Half of w-14
+                        marginLeft: '-1.75rem',
                         marginTop: '-2.5rem',
-                        zIndex: idx // Ensure correct stacking
+                        zIndex: idx
                     }}
                 >
                     <PlayingCard 
@@ -107,7 +108,7 @@ export const PlayerAvatar: React.FC<PlayerAvatarProps> = ({ player, positionStyl
                         className={!card ? 'opacity-90' : ''}
                     />
                 </motion.div>
-            ))}
+            )})}
          </AnimatePresence>
       </div>
 

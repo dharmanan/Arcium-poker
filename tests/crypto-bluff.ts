@@ -4,7 +4,7 @@ import { PublicKey } from "@solana/web3.js";
 import { CryptoBluff } from "../target/types/crypto_bluff";
 
 // Devnet Configuration
-const PROGRAM_ID = new PublicKey("FWDcJPGqsYyAcU9ic2CX8ndwhYoys24bVUeHTNNNHaYA");
+const PROGRAM_ID = new PublicKey("3JPRmpPsWuCAb6KiudBaPG2o5t7duJ55gobsEgK1WDZa");
 const CLUSTER_OFFSET = 456; // v0.6.3 recommended
 
 describe("crypto_bluff", () => {

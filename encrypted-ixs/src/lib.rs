@@ -10,21 +10,103 @@ mod circuits {
         46, 47, 48, 49, 50, 51,
     ];
 
-    /// Shuffle a standard deck and deal a single card to the client.
+    /// Shuffle a standard deck and deal cards - V3 (matches uploaded circuit on devnet)
     #[instruction]
-    pub fn shuffle_and_deal_cards(mxe: Mxe, client: Shared) -> (Enc<Mxe, u8>, Enc<Shared, u8>) {
+    pub fn shuffle_and_deal_cards_v3(
+        mxe: Mxe,
+        client: Shared,
+    ) -> (
+        Enc<Mxe, u8>,
+        Enc<Shared, u8>,
+        Enc<Shared, u8>,
+        Enc<Shared, u8>,
+        Enc<Shared, u8>,
+        Enc<Shared, u8>,
+        Enc<Shared, u8>,
+        Enc<Shared, u8>,
+    ) {
         let mut deck = INITIAL_DECK;
         ArcisRNG::shuffle(&mut deck);
 
         let dealer_card = deck[0];
-        let player_card = deck[1];
+        let player_card_1 = deck[1];
+        let player_card_2 = deck[2];
+        let community_1 = deck[3];
+        let community_2 = deck[4];
+        let community_3 = deck[5];
+        let community_4 = deck[6];
+        let community_5 = deck[7];
 
-        (mxe.from_arcis(dealer_card), client.from_arcis(player_card))
+        let client_pubkey = client.public_key;
+        let client_2 = Shared::new(client_pubkey);
+        let client_3 = Shared::new(client_pubkey);
+        let client_4 = Shared::new(client_pubkey);
+        let client_5 = Shared::new(client_pubkey);
+        let client_6 = Shared::new(client_pubkey);
+        let client_7 = Shared::new(client_pubkey);
+
+        (
+            mxe.from_arcis(dealer_card),
+            client.from_arcis(player_card_1),
+            client_2.from_arcis(player_card_2),
+            client_3.from_arcis(community_1),
+            client_4.from_arcis(community_2),
+            client_5.from_arcis(community_3),
+            client_6.from_arcis(community_4),
+            client_7.from_arcis(community_5),
+        )
+    }
+
+    /// Shuffle a standard deck and deal cards - V4 with fixed output struct
+    #[instruction]
+    pub fn shuffle_and_deal_cards_v4(
+        mxe: Mxe,
+        client: Shared,
+    ) -> (
+        Enc<Mxe, u8>,
+        Enc<Shared, u8>,
+        Enc<Shared, u8>,
+        Enc<Shared, u8>,
+        Enc<Shared, u8>,
+        Enc<Shared, u8>,
+        Enc<Shared, u8>,
+        Enc<Shared, u8>,
+    ) {
+        let mut deck = INITIAL_DECK;
+        ArcisRNG::shuffle(&mut deck);
+
+        let dealer_card = deck[0];
+        let player_card_1 = deck[1];
+        let player_card_2 = deck[2];
+        let community_1 = deck[3];
+        let community_2 = deck[4];
+        let community_3 = deck[5];
+        let community_4 = deck[6];
+        let community_5 = deck[7];
+
+        let client_pubkey = client.public_key;
+        let client_2 = Shared::new(client_pubkey);
+        let client_3 = Shared::new(client_pubkey);
+        let client_4 = Shared::new(client_pubkey);
+        let client_5 = Shared::new(client_pubkey);
+        let client_6 = Shared::new(client_pubkey);
+        let client_7 = Shared::new(client_pubkey);
+
+        (
+            mxe.from_arcis(dealer_card),
+            client.from_arcis(player_card_1),
+            client_2.from_arcis(player_card_2),
+            client_3.from_arcis(community_1),
+            client_4.from_arcis(community_2),
+            client_5.from_arcis(community_3),
+            client_6.from_arcis(community_4),
+            client_7.from_arcis(community_5),
+        )
     }
 
     /// Placeholder for hand evaluation. Returns an encrypted winner index (0 = dealer, 1 = player).
     #[instruction]
-    pub fn evaluate_hand(mxe: Mxe) -> Enc<Mxe, u8> {
+    pub fn evaluate_hand_v2(mxe: Mxe) -> Enc<Mxe, u8> {
         mxe.from_arcis(1u8)
     }
 
