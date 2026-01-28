@@ -14,6 +14,7 @@ use state::{BetAction, Game, GameStatus, PlayerState};
 // shuffle_and_deal_cards_v3 is the actual circuit name in encrypted-ixs
 const COMP_DEF_OFFSET_SHUFFLE_AND_DEAL_CARDS: u32 = comp_def_offset("shuffle_and_deal_cards_v3");
 const COMP_DEF_OFFSET_PROVE_ENTRY_FEE: u32 = comp_def_offset("prove_entry_fee");
+const COMP_DEF_OFFSET_EVALUATE_HAND_V2: u32 = comp_def_offset("evaluate_hand_v2");
 
 declare_id!("3JPRmpPsWuCAb6KiudBaPG2o5t7duJ55gobsEgK1WDZa");
 
@@ -59,6 +60,14 @@ pub mod crypto_bluff {
         instructions::showdown(ctx)
     }
 
+    pub fn resolve_showdown(ctx: Context<ResolveShowdown>) -> Result<()> {
+        instructions::resolve_showdown(ctx)
+    }
+
+    pub fn reset_hand(ctx: Context<ResetHand>) -> Result<()> {
+        instructions::reset_hand(ctx)
+    }
+
     pub fn init_shuffle_and_deal_cards_v3_comp_def(
         ctx: Context<InitShuffleAndDealCardsV3CompDef>,
     ) -> Result<()> {
@@ -68,6 +77,13 @@ pub mod crypto_bluff {
 
     pub fn init_prove_entry_fee_comp_def(
         ctx: Context<InitProveEntryFeeCompDef>,
+    ) -> Result<()> {
+        init_comp_def(ctx.accounts, None, None)?;
+        Ok(())
+    }
+
+    pub fn init_evaluate_hand_v2_comp_def(
+        ctx: Context<InitEvaluateHandV2CompDef>,
     ) -> Result<()> {
         init_comp_def(ctx.accounts, None, None)?;
         Ok(())
@@ -143,6 +159,44 @@ pub mod crypto_bluff {
         )?;
         Ok(())
     }
+
+        pub fn queue_evaluate_hand(
+            ctx: Context<QueueEvaluateHand>,
+            computation_offset: u64,
+            mxe_nonce: u128,
+        ) -> Result<()> {
+            let args = ArgBuilder::new()
+                .plaintext_u128(mxe_nonce)
+                .build();
+
+            ctx.accounts.sign_pda_account.bump = ctx.bumps.sign_pda_account;
+
+            let mut callback_accounts = vec![CallbackAccount {
+                pubkey: ctx.accounts.game.key(),
+                is_writable: true,
+            }];
+            for acc in ctx.remaining_accounts.iter() {
+                callback_accounts.push(CallbackAccount {
+                    pubkey: acc.key(),
+                    is_writable: true,
+                });
+            }
+
+            queue_computation(
+                ctx.accounts,
+                computation_offset,
+                args,
+                None,
+                vec![EvaluateHandV2Callback::callback_ix(
+                    computation_offset,
+                    &ctx.accounts.mxe_account,
+                    &callback_accounts,
+                )?],
+                1,
+                0,
+            )?;
+            Ok(())
+        }
 
     #[arcium_callback(encrypted_ix = "shuffle_and_deal_cards_v3")]
     pub fn shuffle_and_deal_cards_v3_callback(
@@ -225,6 +279,73 @@ pub mod crypto_bluff {
 
         Ok(())
     }
+
+    #[arcium_callback(encrypted_ix = "evaluate_hand_v2")]
+    pub fn evaluate_hand_v2_callback(
+        ctx: Context<EvaluateHandV2Callback>,
+        output: SignedComputationOutputs<EvaluateHandV2Output>,
+    ) -> Result<()> {
+        let _o = match output.verify_output(
+            &ctx.accounts.cluster_account,
+            &ctx.accounts.computation_account,
+        ) {
+            Ok(EvaluateHandV2Output { field_0 }) => field_0,
+            Err(_) => return Err(ErrorCode::AbortedComputation.into()),
+        };
+
+        let game = &mut ctx.accounts.game;
+        let pot = game.pot;
+        let mut active_players: Vec<Pubkey> = Vec::new();
+
+        for acc in ctx.remaining_accounts.iter() {
+            let data = acc.try_borrow_data()?;
+            if let Ok(state) = PlayerState::try_deserialize(&mut data.as_ref()) {
+                if state.game == game.key() && !state.has_folded {
+                    active_players.push(state.player);
+                }
+            }
+        }
+
+        if active_players.is_empty() {
+            active_players = game.players.clone();
+        }
+
+        if active_players.is_empty() {
+            return Ok(());
+        }
+
+        let share = pot / active_players.len() as u64;
+        let remainder = pot % active_players.len() as u64;
+        let mut paid_first = false;
+
+        for acc in ctx.remaining_accounts.iter() {
+            let data = acc.try_borrow_data()?;
+            let mut state = match PlayerState::try_deserialize(&mut data.as_ref()) {
+                Ok(s) => s,
+                Err(_) => continue,
+            };
+            if state.game != game.key() {
+                continue;
+            }
+            if active_players.contains(&state.player) {
+                let payout = share + if !paid_first { remainder } else { 0 };
+                if !paid_first {
+                    paid_first = true;
+                }
+                state.chips = state.chips.saturating_add(payout);
+            }
+            state.current_bet = 0;
+            let mut data_mut = acc.try_borrow_mut_data()?;
+            let mut cursor = std::io::Cursor::new(data_mut.as_mut());
+            state.try_serialize(&mut cursor)?;
+        }
+
+        game.pot = 0;
+        game.current_bet = 0;
+        game.status = GameStatus::Finished;
+
+        Ok(())
+    }
 }
 
 #[init_computation_definition_accounts("shuffle_and_deal_cards_v3", payer)]
@@ -247,6 +368,23 @@ pub struct InitShuffleAndDealCardsV3CompDef<'info> {
 #[init_computation_definition_accounts("prove_entry_fee", payer)]
 #[derive(Accounts)]
 pub struct InitProveEntryFeeCompDef<'info> {
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    #[account(
+        mut,
+        address = derive_mxe_pda!()
+    )]
+    pub mxe_account: Box<Account<'info, MXEAccount>>,
+    #[account(mut)]
+    /// CHECK: comp_def_account, checked by the arcium program.
+    pub comp_def_account: UncheckedAccount<'info>,
+    pub arcium_program: Program<'info, Arcium>,
+    pub system_program: Program<'info, System>,
+}
+
+#[init_computation_definition_accounts("evaluate_hand_v2", payer)]
+#[derive(Accounts)]
+pub struct InitEvaluateHandV2CompDef<'info> {
     #[account(mut)]
     pub payer: Signer<'info>,
     #[account(
@@ -385,6 +523,68 @@ pub struct QueueProveEntryFee<'info> {
     pub player_state: Box<Account<'info, PlayerState>>,
 }
 
+#[queue_computation_accounts("evaluate_hand_v2", payer)]
+#[derive(Accounts)]
+#[instruction(computation_offset: u64)]
+pub struct QueueEvaluateHand<'info> {
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    #[account(
+        init_if_needed,
+        space = 9,
+        payer = payer,
+        seeds = [&SIGN_PDA_SEED],
+        bump,
+        address = derive_sign_pda!(),
+    )]
+    pub sign_pda_account: Account<'info, ArciumSignerAccount>,
+    #[account(
+        address = derive_mxe_pda!()
+    )]
+    pub mxe_account: Box<Account<'info, MXEAccount>>,
+    #[account(
+        mut,
+        address = derive_mempool_pda!(mxe_account, ErrorCode::ClusterNotSet)
+    )]
+    /// CHECK: mempool_account, checked by the arcium program.
+    pub mempool_account: UncheckedAccount<'info>,
+    #[account(
+        mut,
+        address = derive_execpool_pda!(mxe_account, ErrorCode::ClusterNotSet)
+    )]
+    /// CHECK: executing_pool, checked by the arcium program.
+    pub executing_pool: UncheckedAccount<'info>,
+    #[account(
+        mut,
+        address = derive_comp_pda!(computation_offset, mxe_account, ErrorCode::ClusterNotSet)
+    )]
+    /// CHECK: computation_account, checked by the arcium program.
+    pub computation_account: UncheckedAccount<'info>,
+    #[account(
+        address = derive_comp_def_pda!(COMP_DEF_OFFSET_EVALUATE_HAND_V2)
+    )]
+    pub comp_def_account: Box<Account<'info, ComputationDefinitionAccount>>,
+    #[account(
+        mut,
+        address = derive_cluster_pda!(mxe_account, ErrorCode::ClusterNotSet)
+    )]
+    pub cluster_account: Box<Account<'info, Cluster>>,
+    #[account(
+        mut,
+        address = ARCIUM_FEE_POOL_ACCOUNT_ADDRESS,
+    )]
+    pub pool_account: Box<Account<'info, FeePool>>,
+    #[account(
+        mut,
+        address = ARCIUM_CLOCK_ACCOUNT_ADDRESS,
+    )]
+    pub clock_account: Box<Account<'info, ClockAccount>>,
+    pub system_program: Program<'info, System>,
+    pub arcium_program: Program<'info, Arcium>,
+    #[account(mut)]
+    pub game: Account<'info, Game>,
+}
+
 #[callback_accounts("shuffle_and_deal_cards_v3")]
 #[derive(Accounts)]
 pub struct ShuffleAndDealCardsV3Callback<'info> {
@@ -433,4 +633,29 @@ pub struct ProveEntryFeeCallback<'info> {
     pub instructions_sysvar: AccountInfo<'info>,
     #[account(mut)]
     pub player_state: Box<Account<'info, PlayerState>>,
+}
+
+#[callback_accounts("evaluate_hand_v2")]
+#[derive(Accounts)]
+pub struct EvaluateHandV2Callback<'info> {
+    pub arcium_program: Program<'info, Arcium>,
+    #[account(
+        address = derive_comp_def_pda!(COMP_DEF_OFFSET_EVALUATE_HAND_V2)
+    )]
+    pub comp_def_account: Box<Account<'info, ComputationDefinitionAccount>>,
+    #[account(
+        address = derive_mxe_pda!()
+    )]
+    pub mxe_account: Box<Account<'info, MXEAccount>>,
+    /// CHECK: computation_account, checked by the arcium program via constraints in the callback context.
+    pub computation_account: UncheckedAccount<'info>,
+    #[account(
+        address = derive_cluster_pda!(mxe_account, ErrorCode::ClusterNotSet)
+    )]
+    pub cluster_account: Box<Account<'info, Cluster>>,
+    #[account(address = ::anchor_lang::solana_program::sysvar::instructions::ID)]
+    /// CHECK: instructions_sysvar, checked by the account constraint
+    pub instructions_sysvar: AccountInfo<'info>,
+    #[account(mut)]
+    pub game: Box<Account<'info, Game>>,
 }

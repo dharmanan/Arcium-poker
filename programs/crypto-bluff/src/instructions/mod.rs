@@ -239,6 +239,92 @@ pub fn showdown(ctx: Context<Showdown>) -> Result<()> {
     Ok(())
 }
 
+pub fn resolve_showdown(ctx: Context<ResolveShowdown>) -> Result<()> {
+    let game = &mut ctx.accounts.game;
+    require!(game.status == GameStatus::Showdown, ErrorCode::NotShowdownTime);
+
+    let mut active_players: Vec<Pubkey> = Vec::new();
+    for acc in ctx.remaining_accounts.iter() {
+        let data = acc.try_borrow_data()?;
+        if let Ok(state) = PlayerState::try_deserialize(&mut data.as_ref()) {
+            if state.game == game.key() && !state.has_folded {
+                active_players.push(state.player);
+            }
+        }
+    }
+
+    let winner_count = active_players.len().max(1) as u64;
+    let share = game.pot / winner_count;
+    let remainder = game.pot % winner_count;
+
+    let mut paid_first = false;
+    for acc in ctx.remaining_accounts.iter() {
+        let state = {
+            let data = acc.try_borrow_data()?;
+            match PlayerState::try_deserialize(&mut data.as_ref()) {
+                Ok(s) => s,
+                Err(_) => continue,
+            }
+        };
+        if state.game != game.key() {
+            continue;
+        }
+        let mut updated = state.clone();
+        if active_players.contains(&updated.player) {
+            let payout = share + if !paid_first { remainder } else { 0 };
+            if !paid_first {
+                paid_first = true;
+            }
+            updated.chips = updated.chips.saturating_add(payout);
+        }
+        updated.current_bet = 0;
+        let mut data_mut = acc.try_borrow_mut_data()?;
+        let mut cursor = std::io::Cursor::new(data_mut.as_mut());
+        updated.try_serialize(&mut cursor)?;
+    }
+
+    game.pot = 0;
+    game.current_bet = 0;
+    game.status = GameStatus::Finished;
+    Ok(())
+}
+
+pub fn reset_hand(ctx: Context<ResetHand>) -> Result<()> {
+    let game = &mut ctx.accounts.game;
+    require!(game.status == GameStatus::Finished || game.status == GameStatus::Showdown, ErrorCode::InvalidGameState);
+
+    let players_len = game.players.len().max(1) as u8;
+    game.community_cards.clear();
+    game.deck_state.clear();
+    game.pot = 0;
+    game.current_bet = 0;
+    game.dealer_index = (game.dealer_index + 1) % players_len;
+    game.current_player_index = (game.dealer_index + 1) % players_len;
+    game.status = GameStatus::WaitingForPlayers;
+
+    for acc in ctx.remaining_accounts.iter() {
+        let state = {
+            let data = acc.try_borrow_data()?;
+            match PlayerState::try_deserialize(&mut data.as_ref()) {
+                Ok(s) => s,
+                Err(_) => continue,
+            }
+        };
+        if state.game != game.key() {
+            continue;
+        }
+        let mut updated = state.clone();
+        updated.hand.clear();
+        updated.current_bet = 0;
+        updated.has_folded = false;
+        let mut data_mut = acc.try_borrow_mut_data()?;
+        let mut cursor = std::io::Cursor::new(data_mut.as_mut());
+        updated.try_serialize(&mut cursor)?;
+    }
+
+    Ok(())
+}
+
 #[derive(Accounts)]
 #[instruction(game_id: u64)]
 pub struct CreateGame<'info> {
@@ -356,4 +442,18 @@ pub struct Bet<'info> {
 pub struct Showdown<'info> {
     #[account(mut)]
     pub game: Account<'info, Game>,
+}
+
+#[derive(Accounts)]
+pub struct ResolveShowdown<'info> {
+    #[account(mut, has_one = host)]
+    pub game: Account<'info, Game>,
+    pub host: Signer<'info>,
+}
+
+#[derive(Accounts)]
+pub struct ResetHand<'info> {
+    #[account(mut, has_one = host)]
+    pub game: Account<'info, Game>,
+    pub host: Signer<'info>,
 }

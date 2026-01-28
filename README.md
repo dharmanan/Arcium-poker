@@ -14,6 +14,11 @@ Privacy-first poker game built on Solana using Arcium's Multi-Party Computation 
 - `scripts`: Deployment and initialization scripts
 - `build`: Compiled Arcium circuits (.arcis files)
 
+## Demo Modes (Important)
+
+- **Devnet (Fallback Mode)**: MPC queue transactions are submitted, but Arcium devnet executor may not submit callbacks. The UI continues using a demo fallback to keep the game flowing.
+- **Localnet/MXE (Full MPC)**: Run the MXE executor locally to receive real MPC callbacks and complete showdown with actual results.
+
 ## Quick Start
 ```bash
 # Install dependencies

@@ -213,3 +213,46 @@ export const fetchChipBalance = async (params: {
   const info = await connection.getTokenAccountBalance(ata).catch(() => null);
   return info?.value?.uiAmountString ?? '0';
 };
+
+/**
+ * Transfer winnings from host (pot holder) to winner
+ * Called after resolve_showdown to distribute actual SPL tokens
+ */
+export const transferWinnings = async (params: {
+  connection: Parameters<WalletContextState['sendTransaction']>[1];
+  wallet: WalletContextState;
+  mint: PublicKey;
+  winner: PublicKey;
+  amount: number;
+}) => {
+  const { connection, wallet, mint, winner, amount } = params;
+  if (!wallet.publicKey) {
+    throw new Error('Wallet not connected');
+  }
+
+  if (amount <= 0) {
+    console.log('[transferWinnings] Amount is 0, skipping');
+    return { signature: '' };
+  }
+
+  // Host's ATA (where pot chips are held)
+  const hostAta = await getOrCreateAta({ connection, wallet, mint, owner: wallet.publicKey });
+  
+  // Winner's ATA
+  const winnerAta = await getOrCreateAta({ connection, wallet, mint, owner: winner, allowOwnerOffCurve: true });
+
+  const transaction = new Transaction();
+  transaction.add(Token.createTransferInstruction(
+    TOKEN_PROGRAM_ID,
+    hostAta,
+    winnerAta,
+    wallet.publicKey,
+    [],
+    amount
+  ));
+  
+  const signature = await sendAndConfirm(connection, wallet, transaction);
+  console.log(`[transferWinnings] Transferred ${amount} chips to ${winner.toBase58()}, sig: ${signature}`);
+
+  return { signature, hostAta, winnerAta };
+};

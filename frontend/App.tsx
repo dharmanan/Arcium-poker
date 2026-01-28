@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { PokerTable } from './components/PokerTable';
 import { BetControls } from './components/BetControls';
 import { initializeLobby, handlePlayerAction, getBotDecision, runItOutStep, startNewHand } from './services/mockGameService';
@@ -9,7 +9,7 @@ import { useAnchorWallet, useConnection, useWallet } from '@solana/wallet-adapte
 import { WalletMultiButton } from '@solana/wallet-adapter-react-ui';
 import { LAMPORTS_PER_SOL, PublicKey, SystemProgram, Transaction } from '@solana/web3.js';
 import { RescueCipher, x25519 } from '@arcium-hq/client';
-import { fetchChipBalance, getOrCreateMint, mintChips, payBetChips, payEntryFee } from './services/chipTokenService';
+import { fetchChipBalance, getOrCreateMint, mintChips, payBetChips, payEntryFee, transferWinnings } from './services/chipTokenService';
 import {
     createGame,
     deriveGamePda,
@@ -73,21 +73,54 @@ export default function App() {
     const [showMyCards, setShowMyCards] = useState(true);
     const [theme, setTheme] = useState<Theme>('midnight');
     const [botsEnabled, setBotsEnabled] = useState(false);
+    const [waitingForPlayers, setWaitingForPlayers] = useState(false);
     const [inGame, setInGame] = useState(false);
     const [handStarted, setHandStarted] = useState(false);
     const [hostPublicKeyInput, setHostPublicKeyInput] = useState('');
+    const [lastWinPot, setLastWinPot] = useState(0); // Track pot before it resets
     const wallet = useWallet();
     const anchorWallet = useAnchorWallet();
     const { connection } = useConnection();
     const { connected, publicKey } = wallet;
 
-    const programId = (import.meta.env.VITE_PROGRAM_ID ?? '3JPRmpPsWuCAb6KiudBaPG2o5t7duJ55gobsEgK1WDZa') as string;
+    const programId = import.meta.env.VITE_PROGRAM_ID as string;
     const rpcUrl = (import.meta.env.VITE_SOLANA_RPC_URL ?? 'https://api.devnet.solana.com') as string;
     const cluster = (import.meta.env.VITE_SOLANA_CLUSTER ?? 'devnet') as string;
     const clusterOffset = Number(import.meta.env.VITE_ARCIUM_CLUSTER_OFFSET ?? 456);
+    const mpcMode = (import.meta.env.VITE_MPC_MODE ?? (cluster === 'devnet' ? 'devnet-fallback' : 'localnet')) as string;
     const autoWalletOps = (import.meta.env.VITE_AUTO_WALLET_OPS ?? 'false') === 'true';
     const chipMintEnv = import.meta.env.VITE_CHIP_MINT as string | undefined;
     const botWorkerUrl = import.meta.env.VITE_BOT_WORKER_URL as string | undefined;
+    const resolvedBotWorkerUrl = (() => {
+        if (typeof window === 'undefined') return botWorkerUrl;
+        if (botWorkerUrl) {
+            try {
+                return botWorkerUrl.startsWith('/')
+                    ? new URL(botWorkerUrl, window.location.origin).toString()
+                    : botWorkerUrl;
+            } catch {
+                return botWorkerUrl;
+            }
+        }
+        try {
+            const { hostname } = window.location;
+            if (hostname === 'localhost' || hostname === '127.0.0.1') {
+                return 'http://localhost:8787';
+            }
+            if (hostname.includes('github.dev')) {
+                const mapped = hostname.replace(/-\d+\./, '-8787.');
+                return `https://${mapped}`;
+            }
+            if (hostname.endsWith('.app.github.dev') || hostname.endsWith('.preview.app.github.dev')) {
+                const mapped = hostname.replace(/-\d+\./, '-8787.');
+                return `https://${mapped}`;
+            }
+        } catch {
+            return botWorkerUrl;
+        }
+        return botWorkerUrl;
+    })();
+    const autoResumeLastGame = (import.meta.env.VITE_AUTO_RESUME_LAST_GAME ?? 'false') === 'true';
 
     const [onChainGameId, setOnChainGameId] = useState<number>(() => Math.floor(Date.now() / 1000));
     const [onChainGamePda, setOnChainGamePda] = useState<PublicKey | null>(null);
@@ -111,6 +144,10 @@ export default function App() {
     const [txEntryQueue, setTxEntryQueue] = useState<string | null>(null);
     const [txJoinGame, setTxJoinGame] = useState<string | null>(null);
     const [entryPaymentDone, setEntryPaymentDone] = useState<boolean>(false);
+    const [mpcDemoFallback, setMpcDemoFallback] = useState<boolean>(false);
+    const [createGameInFlight, setCreateGameInFlight] = useState<boolean>(false);
+    const [entryQueueInFlight, setEntryQueueInFlight] = useState<boolean>(false);
+    const [shuffleQueueInFlight, setShuffleQueueInFlight] = useState<boolean>(false);
     const clientKeyRef = useRef<Uint8Array | null>(null);
     const clientPrivateKeyRef = useRef<Uint8Array | null>(null);
     const [onChainGame, setOnChainGame] = useState<OnChainGame | null>(null);
@@ -142,6 +179,13 @@ export default function App() {
         if (!onChainPlayerPda) return '5) Join game';
         return '6) Enter table & start hand';
     })();
+    const showFlowStep = (() => {
+        if (!flowStep) return false;
+        if (inGame || handStarted) return false;
+        if (!onChainGame?.status) return true;
+        const statusKey = getStatusKey(onChainGame.status).toLowerCase();
+        return !['showdown', 'finished'].includes(statusKey);
+    })();
     const defaultHostKey = (() => {
         const envHost = import.meta.env.VITE_HOUSE_PUBLIC_KEY as string | undefined;
         try {
@@ -162,6 +206,51 @@ export default function App() {
             }
         }
     }, [publicKey, hostPublicKeyInput, defaultHostKey]);
+
+    useEffect(() => {
+        if (!autoResumeLastGame) {
+            return;
+        }
+        if (!publicKey || !programId || !anchorWallet || onChainGamePda) {
+            return;
+        }
+        const storageKey = `lastGame_${publicKey.toBase58()}`;
+        const stored = window.localStorage.getItem(storageKey);
+        if (!stored) {
+            return;
+        }
+        try {
+            const parsed = JSON.parse(stored) as { host: string; gameId: number };
+            if (!parsed?.host || !parsed?.gameId) {
+                return;
+            }
+            const programKey = new PublicKey(programId);
+            const hostKey = new PublicKey(parsed.host);
+            const [gamePda] = deriveGamePda(programKey, hostKey, parsed.gameId);
+            const [playerStatePda] = derivePlayerStatePda(programKey, gamePda, publicKey);
+            setOnChainGameId(parsed.gameId);
+            setHostPublicKeyInput(parsed.host);
+            setOnChainGamePda(gamePda);
+            setOnChainPlayerPda(playerStatePda);
+            setInGame(true);
+            setHandStarted(false);
+            void refreshOnChainState(gamePda, playerStatePda);
+        } catch {
+            window.localStorage.removeItem(storageKey);
+        }
+    }, [autoResumeLastGame, publicKey, programId, anchorWallet, onChainGamePda]);
+
+    useEffect(() => {
+        if (!publicKey || !onChainGamePda || !onChainGameId) {
+            return;
+        }
+        const hostKey = resolveHostKey() ?? publicKey;
+        const storageKey = `lastGame_${publicKey.toBase58()}`;
+        window.localStorage.setItem(storageKey, JSON.stringify({
+            host: hostKey.toBase58(),
+            gameId: onChainGameId
+        }));
+    }, [publicKey, onChainGamePda, onChainGameId, hostPublicKeyInput]);
 
     useEffect(() => {
         if (!publicKey) {
@@ -294,6 +383,7 @@ export default function App() {
         return { suit: suits[suitIndex], rank: ranks[rankIndex] };
     };
     const [betInFlight, setBetInFlight] = useState(false);
+    const lastBetKeyRef = useRef<{ key: string; at: number } | null>(null);
 
   
     const myPlayerId = 'player-1';
@@ -304,7 +394,28 @@ export default function App() {
         const key = typeof p === 'string' ? p : p.toBase58?.();
         return key === publicKey?.toBase58();
     });
-    const isMyOnChainTurn = myOnChainIndex >= 0 && (onChainGame?.currentPlayerIndex ?? -1) === myOnChainIndex;
+    const currentOnChainPlayerKey = (() => {
+        const idx = onChainGame?.currentPlayerIndex ?? -1;
+        if (idx < 0 || idx >= onChainPlayers.length) return null;
+        const playerKey = onChainPlayers[idx];
+        return typeof playerKey === 'string' ? playerKey : playerKey?.toBase58?.() ?? null;
+    })();
+    const isMyOnChainTurn = Boolean(publicKey) && currentOnChainPlayerKey === publicKey!.toBase58();
+    
+    // Detect if a new hand just started (PreFlop with small pot = blinds only)
+    const currentStatusKey = onChainGame ? getStatusKey(onChainGame.status).toLowerCase() : '';
+    const currentPot = Number(onChainGame?.pot ?? 0);
+    const bigBlind = Number(onChainGame?.bigBlind ?? onChainGame?.big_blind ?? 100);
+    const isNewHandStart = currentStatusKey === 'preflop' && currentPot <= bigBlind * 2;
+    
+    // Check folded status - BUT ignore on-chain fold if new hand just started
+    // (on-chain reset_hand doesn't clear hasFolded flag - this is a workaround)
+    const rawOnChainFolded = Boolean(
+        onChainPlayer?.hasFolded ?? 
+        (onChainPlayer as any)?.has_folded
+    );
+    const isMyFoldedOnChain = isNewHandStart ? false : (rawOnChainFolded || Boolean(myPlayer?.isFolded));
+    
     const isInOnChainPlayers = myOnChainIndex >= 0;
     const mpcStatusKey = onChainGame ? getStatusKey(onChainGame.status) : 'Unknown';
     const mpcEncryptedPending =
@@ -315,6 +426,27 @@ export default function App() {
     const showMpcWaiting = isInOnChainPlayers && mpcEncryptedPending;
     const lastOnChainRef = useRef({ pot: 0, currentBet: 0, currentPlayerIndex: -1, status: '' });
     const lastChipSyncRef = useRef(0);
+    const handStartChipsRef = useRef<Record<string, number>>({});
+    const lastHandKeyRef = useRef<string | null>(null);
+    const lastBotTriggerRef = useRef<{ key: string; at: number } | null>(null);
+    const autoSkipFoldedTurnRef = useRef<{ key: string; at: number } | null>(null);
+    const autoActTurnRef = useRef<{ key: string; at: number } | null>(null);
+    const turnStallRef = useRef<{ key: string; at: number } | null>(null);
+    const lastNewHandKeyRef = useRef<string | null>(null);
+
+    // Clear fold tracking refs when a new hand starts
+    useEffect(() => {
+        if (isNewHandStart && onChainGameId) {
+            const newHandKey = `${onChainGameId}:newhand`;
+            if (lastNewHandKeyRef.current !== newHandKey) {
+                console.log('[NewHand] Clearing fold tracking for new hand', { onChainGameId, isNewHandStart });
+                lastNewHandKeyRef.current = newHandKey;
+                autoSkipFoldedTurnRef.current = null;
+                autoActTurnRef.current = null;
+                turnStallRef.current = null;
+            }
+        }
+    }, [isNewHandStart, onChainGameId]);
 
   // Track previous state for sound triggers
   const prevGameState = useRef<GameState>(gameState);
@@ -401,31 +533,50 @@ export default function App() {
     }, [gameState, handStarted, onChainGamePda]);
 
     useEffect(() => {
-        if (!botsEnabled || !botWorkerUrl) return;
-        if (!inGame) return; // Only trigger when user is in the game table
-        const hostKey = publicKey;
+        if (!botsEnabled || !resolvedBotWorkerUrl) return;
+        if (!onChainGamePda) return;
+        const hostKey = resolveHostKey() ?? publicKey;
         if (!hostKey || !onChainGameId) {
             console.warn('[Bot Worker] Missing hostKey or gameId', { hostKey: hostKey?.toBase58(), onChainGameId });
             return;
         }
-        console.log('[Bot Worker] Triggering with', { host: hostKey.toBase58(), gameId: onChainGameId });
-        void fetch(botWorkerUrl, {
+        const key = `${hostKey.toBase58()}:${onChainGameId}`;
+        const lastTrigger = lastBotTriggerRef.current;
+        if (lastTrigger && lastTrigger.key === key && Date.now() - lastTrigger.at < 30000) {
+            return;
+        }
+        lastBotTriggerRef.current = { key, at: Date.now() };
+        console.log('[Bot Worker] Triggering with', { host: hostKey.toBase58(), gameId: onChainGameId, url: resolvedBotWorkerUrl });
+        void fetch(resolvedBotWorkerUrl, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ host: hostKey.toBase58(), gameId: onChainGameId })
         }).then((res) => {
             if (!res.ok) {
                 console.warn('[Bot Worker] Response not ok:', res.status);
+                setLobbyStatus(`Bot worker error: ${res.status}`);
             } else {
                 console.log('[Bot Worker] Triggered successfully');
             }
         }).catch((error) => {
             console.warn('[Bot Worker] trigger failed', error);
+            setLobbyStatus('Bot worker unreachable. Check it is running on :8787');
         });
-    }, [botsEnabled, botWorkerUrl, onChainGameId, inGame, hostPublicKeyInput, publicKey]);
+    }, [botsEnabled, resolvedBotWorkerUrl, onChainGameId, onChainGamePda, hostPublicKeyInput, publicKey]);
 
     // Track if there's an error being shown
     const [showingError, setShowingError] = useState(false);
+
+    // Watch for 4 players to join - then start the game
+    useEffect(() => {
+        if (!waitingForPlayers || !onChainGame) return;
+        const playerCount = onChainGame.players?.filter((p: any) => p && !p.equals?.(PublicKey.default) && p.toBase58?.() !== PublicKey.default.toBase58()).length ?? 0;
+        console.log('[WaitingForPlayers] Player count:', playerCount);
+        if (playerCount >= 4) {
+            console.log('[WaitingForPlayers] 4 players joined! Starting game...');
+            setWaitingForPlayers(false);
+        }
+    }, [waitingForPlayers, onChainGame]);
 
     // Auto-refresh on-chain state when in game
     useEffect(() => {
@@ -457,13 +608,33 @@ export default function App() {
             setOnChainStatus('Connect wallet to create game');
             return;
         }
+        
+        // Prevent duplicate game creation
+        if (txCreateGame || createGameInFlight) {
+            setOnChainStatus('Game already created or in progress');
+            return;
+        }
 
         try {
+            setCreateGameInFlight(true);
+            const programKey = new PublicKey(programId);
+            const hostKey = publicKey;
+            const [gamePda] = deriveGamePda(programKey, hostKey, onChainGameId);
+            const existing = await connection.getAccountInfo(gamePda);
+            if (existing) {
+                const [playerStatePda] = derivePlayerStatePda(programKey, gamePda, hostKey);
+                setOnChainGamePda(gamePda);
+                setOnChainPlayerPda(playerStatePda);
+                setOnChainStatus('Game already exists on-chain');
+                await refreshOnChainState(gamePda, playerStatePda);
+                return;
+            }
+
             setOnChainStatus('Creating on-chain game...');
             const result = await createGame({
                 connection,
                 wallet: anchorWallet,
-                programId: new PublicKey(programId),
+                programId: programKey,
                 gameId: onChainGameId,
                 buyInLamports: tableBuyIn
             });
@@ -474,7 +645,28 @@ export default function App() {
             setOnChainStatus('Game created on-chain');
             await refreshOnChainState(result.gamePda, result.playerStatePda);
         } catch (error) {
-            setOnChainStatus(formatError(error));
+            const message = formatError(error);
+            if (message.includes('already been processed') || message.toLowerCase().includes('already in use')) {
+                try {
+                    const programKey = new PublicKey(programId);
+                    const hostKey = publicKey;
+                    const [gamePda] = deriveGamePda(programKey, hostKey, onChainGameId);
+                    const existing = await connection.getAccountInfo(gamePda);
+                    if (existing) {
+                        const [playerStatePda] = derivePlayerStatePda(programKey, gamePda, hostKey);
+                        setOnChainGamePda(gamePda);
+                        setOnChainPlayerPda(playerStatePda);
+                        setOnChainStatus('Game already exists on-chain');
+                        await refreshOnChainState(gamePda, playerStatePda);
+                        return;
+                    }
+                } catch {
+                    // fall through to show original error
+                }
+            }
+            setOnChainStatus(message);
+        } finally {
+            setCreateGameInFlight(false);
         }
     };
 
@@ -577,10 +769,36 @@ export default function App() {
                 ]);
 
                 const statusKey = getStatusKey(gameAccount.status);
-                const allowFallback = !publicKey || !isInOnChainPlayers || mpcEncryptedPending;
+                const allowFallback = mpcMode === 'devnet-fallback' && (!publicKey || !isInOnChainPlayers || mpcEncryptedPending);
 
                 setOnChainGame(gameAccount);
                 setOnChainPlayer(playerAccount);
+
+                const onChainPlayerKeys = (gameAccount.players ?? [])
+                    .map((p) => {
+                        try {
+                            return typeof p === 'string' ? new PublicKey(p) : p;
+                        } catch {
+                            return null;
+                        }
+                    })
+                    .filter((p): p is PublicKey => Boolean(p));
+
+                const onChainPlayerStates = await Promise.all(
+                    onChainPlayerKeys.map(async (playerKey) => {
+                        const [playerStatePda] = derivePlayerStatePda(programKey, gamePda, playerKey);
+                        try {
+                            return await fetchPlayerState({
+                                connection,
+                                wallet: anchorWallet,
+                                programId: programKey,
+                                playerStatePda
+                            });
+                        } catch {
+                            return null;
+                        }
+                    })
+                );
                 setOnChainStatus('On-chain state refreshed');
                 
                 // Decrypt player hand if available
@@ -619,18 +837,45 @@ export default function App() {
                     }
                 }
 
+                const statusKeyLower = getStatusKey(gameAccount.status).toLowerCase();
+                const playerCount = gameAccount.players?.length ?? 0;
+                const fallbackDeck = buildDeterministicDeck(`${gameAccount.gameId}-fallback`);
+                let fallbackUsed = false;
                 if (
                     allowFallback
                     && revealedHand.length < 2
                     && playerAccount.handLen === 0
                     && !['WaitingForPlayers', 'Shuffling', 'Dealing'].includes(statusKey)
                 ) {
-                    const fallbackDeck = buildDeterministicDeck(`${gameAccount.gameId}-fallback`);
-                    revealedHand = fallbackDeck.slice(0, 2).map(cardFromIndex);
+                    const heroIndex = myOnChainIndex >= 0 ? myOnChainIndex : 0;
+                    const handOffset = heroIndex * 2;
+                    revealedHand = fallbackDeck.slice(handOffset, handOffset + 2).map(cardFromIndex);
                     if (revealedCommunity.length === 0 && gameAccount.communityCardsLen === 0) {
                         const count = communityCountFromStatus(statusKey);
-                        revealedCommunity = fallbackDeck.slice(2, 2 + count).map(cardFromIndex);
+                        const communityOffset = playerCount * 2;
+                        revealedCommunity = fallbackDeck
+                            .slice(communityOffset, communityOffset + count)
+                            .map(cardFromIndex);
                     }
+                    fallbackUsed = true;
+                }
+
+                if (
+                    allowFallback
+                    && (statusKeyLower === 'showdown' || statusKeyLower === 'finished')
+                    && (revealedCommunity.length < 5)
+                ) {
+                    const communityOffset = playerCount * 2;
+                    revealedCommunity = fallbackDeck
+                        .slice(communityOffset, communityOffset + 5)
+                        .map(cardFromIndex);
+                    fallbackUsed = true;
+                }
+
+                if (mpcMode === 'devnet-fallback' && allowFallback) {
+                    setMpcDemoFallback(fallbackUsed);
+                } else if (mpcDemoFallback) {
+                    setMpcDemoFallback(false);
                 }
 
                 const visibleCommunity = communityCountFromStatus(statusKey);
@@ -683,34 +928,118 @@ export default function App() {
                         };
                     }
                     const statusMap: Record<string, GameState['stage']> = {
-                        WaitingForPlayers: 'preflop',
-                        Shuffling: 'preflop',
-                        Dealing: 'preflop',
-                        PreFlop: 'preflop',
-                        Flop: 'flop',
-                        Turn: 'turn',
-                        River: 'river',
-                        Showdown: 'showdown',
-                        Finished: 'showdown'
+                        waitingforplayers: 'preflop',
+                        waiting_for_players: 'preflop',
+                        shuffling: 'preflop',
+                        dealing: 'preflop',
+                        preflop: 'preflop',
+                        flop: 'flop',
+                        turn: 'turn',
+                        river: 'river',
+                        showdown: 'showdown',
+                        finished: 'showdown'
                     };
-                    const mappedStage = statusMap[gameAccount.status] ?? 'preflop';
+                    const mappedStage = statusMap[statusNow.toLowerCase()] ?? 'preflop';
                     const statusKey = statusNow;
+                    const statusKeyLower = statusKey.toLowerCase();
                     const currentIndex = Math.max(0, Math.min(gameAccount.currentPlayerIndex, gameState.players.length - 1));
                     const currentPlayerId = gameState.players[currentIndex]?.id ?? gameState.currentPlayerId;
+
+                    const handKey = `${gameAccount.gameId ?? onChainGameId}:${gameAccount.dealerIndex ?? gameAccount.dealer_index ?? 0}`;
+                    if (
+                        ['preflop', 'flop', 'turn', 'river'].includes(statusKeyLower)
+                        && lastHandKeyRef.current !== handKey
+                    ) {
+                        const snapshot: Record<string, number> = {};
+                        gameState.players.forEach((player, index) => {
+                            const onChainState = onChainPlayerStates[index];
+                            if (onChainState) {
+                                snapshot[player.id] = Number(onChainState.chips ?? 0);
+                            }
+                        });
+                        handStartChipsRef.current = snapshot;
+                        lastHandKeyRef.current = handKey;
+                    }
+
+                    const fallbackHands = allowFallback
+                        ? Array.from({ length: playerCount }, (_, idx) =>
+                            fallbackDeck.slice(idx * 2, idx * 2 + 2).map(cardFromIndex)
+                        )
+                        : [];
                     
                     setGameState((prev) => {
                         const updatedPlayers = prev.players.map((player, index) => {
+                            const onChainState = onChainPlayerStates[index];
                             const basePlayer = {
                                 ...player,
                                 isActive: index === currentIndex
                             };
+
+                            if (onChainState) {
+                                const chips = Number(onChainState.chips ?? 0);
+                                const currentBet = Number(onChainState.currentBet ?? 0);
+                                return {
+                                    ...basePlayer,
+                                    chips,
+                                    currentBet,
+                                    isFolded: Boolean(onChainState.hasFolded),
+                                    isAllIn: chips === 0,
+                                    ...(player.id === myPlayerId && revealedHand.length === 2
+                                        ? { cards: [revealedHand[0], revealedHand[1]] }
+                                        : (allowFallback
+                                            && (statusKeyLower === 'showdown' || statusKeyLower === 'finished')
+                                            && fallbackHands[index]?.length === 2
+                                            ? { cards: [fallbackHands[index][0], fallbackHands[index][1]] }
+                                            : {}))
+                                };
+                            }
+
                             // Apply revealed hand to hero player
                             if (player.id === myPlayerId && revealedHand.length === 2) {
                                 return { ...basePlayer, cards: [revealedHand[0], revealedHand[1]] };
                             }
+                            if (
+                                allowFallback
+                                && (statusKeyLower === 'showdown' || statusKeyLower === 'finished')
+                                && fallbackHands[index]?.length === 2
+                            ) {
+                                return { ...basePlayer, cards: [fallbackHands[index][0], fallbackHands[index][1]] };
+                            }
                             return basePlayer;
                         });
+
+                        let winners = prev.winners;
+                        if ((statusKeyLower === 'showdown' || statusKeyLower === 'finished') && !prev.winners) {
+                            // Save pot before it resets to 0
+                            const potBeforeReset = Number(gameAccount.pot) > 0 ? Number(gameAccount.pot) : prev.pot;
+                            if (potBeforeReset > 0) {
+                                setLastWinPot(potBeforeReset);
+                            }
+                            
+                            const startChips = handStartChipsRef.current;
+                            const deltas = updatedPlayers.map((player) =>
+                                (Number(player.chips ?? 0) - (startChips[player.id] ?? Number(player.chips ?? 0)))
+                            );
+                            const maxDelta = deltas.length ? Math.max(...deltas) : 0;
+                            if (maxDelta > 0) {
+                                const maxWinners = updatedPlayers
+                                    .filter((player, idx) => deltas[idx] === maxDelta && !player.isFolded)
+                                    .map((player) => player.id);
+                                if (maxWinners.length >= 1) {
+                                    winners = [maxWinners[0]];
+                                }
+                            }
+                            if (!winners || winners.length === 0) {
+                                const nonFolded = updatedPlayers.filter((p) => !p.isFolded);
+                                if (nonFolded.length === 1) {
+                                    winners = [nonFolded[0].id];
+                                } else if (nonFolded.length > 1) {
+                                    winners = [nonFolded[0].id];
+                                }
+                            }
+                        }
                         
+                        const resetForLobby = statusKeyLower === 'waitingforplayers' || statusKeyLower === 'waiting_for_players';
                         return {
                             ...prev,
                             stage: mappedStage,
@@ -718,8 +1047,9 @@ export default function App() {
                             currentBet: Number(gameAccount.currentBet),
                             currentPlayerId,
                             players: updatedPlayers,
-                            communityCards: revealedCommunity.length > 0 ? revealedCommunity : prev.communityCards,
-                            encryptedCommunityCards: revealedCommunity.length > 0 ? 0 : encryptedCount,
+                            communityCards: resetForLobby ? [] : (revealedCommunity.length > 0 ? revealedCommunity : prev.communityCards),
+                            encryptedCommunityCards: resetForLobby ? 0 : (revealedCommunity.length > 0 ? 0 : encryptedCount),
+                            winners: resetForLobby ? undefined : winners,
                             lastAction: changed
                                 ? `On-chain update: ${statusKey} | pot ${potNow} | bet ${betNow} | turn ${currentIndex + 1}`
                                 : prev.lastAction
@@ -766,7 +1096,9 @@ export default function App() {
             return;
         }
 
-        const callAmount = Math.max(0, gameState.currentBet - (myPlayer?.currentBet ?? 0));
+        const onChainCurrentBet = Number(onChainGame?.currentBet ?? gameState.currentBet ?? 0);
+        const myOnChainBet = Number(onChainPlayer?.currentBet ?? myPlayer?.currentBet ?? 0);
+        const callAmount = Math.max(0, onChainCurrentBet - myOnChainBet);
         const normalizedAction = action === 'check' ? 'call' : action;
         const amountLamports = normalizedAction === 'raise'
             ? Math.max(0, Math.floor(amount ?? 0))
@@ -779,9 +1111,16 @@ export default function App() {
             return;
         }
 
+        const betKey = `${normalizedAction}:${amountLamports}:${onChainGamePda?.toBase58() ?? 'no-game'}:${publicKey?.toBase58() ?? 'no-player'}`;
+        const lastBet = lastBetKeyRef.current;
+        if (lastBet && lastBet.key === betKey && Date.now() - lastBet.at < 5000) {
+            return;
+        }
+
         void (async () => {
             try {
                 setBetInFlight(true);
+                lastBetKeyRef.current = { key: betKey, at: Date.now() };
                 setOnChainStatus('Sending bet on-chain...');
                 
                 // Refresh game state first to get latest player list
@@ -856,6 +1195,11 @@ export default function App() {
                 await refreshOnChainState(onChainGamePda, onChainPlayerPda);
             } catch (error) {
                 const errorMsg = formatError(error);
+                if (errorMsg.includes('already been processed')) {
+                    setOnChainStatus('Bet already processed on-chain');
+                    await refreshOnChainState(onChainGamePda, onChainPlayerPda ?? undefined);
+                    return;
+                }
                 console.error('[UserAction] Error:', errorMsg);
                 setOnChainStatus(`❌ ${errorMsg}`);
                 setShowingError(true);
@@ -867,13 +1211,215 @@ export default function App() {
         })();
     };
 
+    const handlePassTurn = () => {
+        if (!handStarted) return;
+        if (onChainGamePda) {
+            const onChainCurrentBet = Number(onChainGame?.currentBet ?? gameState.currentBet ?? 0);
+            const myOnChainBet = Number(onChainPlayer?.currentBet ?? myPlayer?.currentBet ?? 0);
+            const toCall = Math.max(0, onChainCurrentBet - myOnChainBet);
+            if (isMyFoldedOnChain) {
+                handleUserAction('fold');
+                return;
+            }
+            handleUserAction(toCall > 0 ? 'fold' : 'check');
+            return;
+        }
+        handleUserAction('check');
+    };
+
+    // Debug: Log auto-skip conditions every time they change
+    useEffect(() => {
+        if (onChainGamePda && onChainGame) {
+            const statusKey = getStatusKey(onChainGame.status);
+            console.log('[AutoSkip Debug]', {
+                isMyOnChainTurn,
+                isMyFoldedOnChain,
+                hasFolded: onChainPlayer?.hasFolded,
+                has_folded: (onChainPlayer as any)?.has_folded,
+                onChainPlayerExists: !!onChainPlayer,
+                betInFlight,
+                statusKey,
+                currentPlayerIndex: onChainGame.currentPlayerIndex,
+                myOnChainIndex,
+            });
+        }
+    }, [onChainGamePda, onChainGame, isMyOnChainTurn, isMyFoldedOnChain, onChainPlayer, betInFlight, myOnChainIndex]);
+
+    // Auto-skip for folded player - DISABLED to prevent wallet popup
+    // Bot worker will handle skipping folded player turns using host keypair
+    useEffect(() => {
+        if (!onChainGamePda || !onChainGame) {
+            return;
+        }
+        if (!isMyOnChainTurn || !isMyFoldedOnChain) {
+            return;
+        }
+        
+        // Just show status message - bot worker will handle the skip
+        setOnChainStatus('You are folded. Bots will skip your turn automatically.');
+        // Don't call handleUserAction - this would trigger wallet popup
+    }, [
+        onChainGamePda,
+        onChainGame,
+        isMyOnChainTurn,
+        isMyFoldedOnChain
+    ]);
+
+    // DISABLED: Old auto-skip code that triggered wallet popup
+    /*
+    useEffect(() => {
+        if (!onChainGamePda || !onChainGame) {
+            return;
+        }
+        if (!isMyOnChainTurn || !isMyFoldedOnChain) {
+            return;
+        }
+        if (betInFlight) {
+            return;
+        }
+        
+        const statusKey = getStatusKey(onChainGame.status);
+        const validStatuses = ['preflop', 'flop', 'turn', 'river'];
+        if (!validStatuses.includes(statusKey.toLowerCase())) {
+            return;
+        }
+
+        const turnKey = `${onChainGameId}:${onChainGame.currentPlayerIndex}:${statusKey}`;
+        const lastSkip = autoSkipFoldedTurnRef.current;
+        if (lastSkip && lastSkip.key === turnKey) {
+            console.log('[AutoSkip] Already attempted this turn, waiting...');
+            return;
+        }
+        autoSkipFoldedTurnRef.current = { key: turnKey, at: Date.now() };
+        console.log('[AutoSkip] *** EXECUTING FOLD ***', { turnKey, isMyFoldedOnChain });
+        setOnChainStatus('Skipping folded turn...');
+        handleUserAction('fold');
+    }, [
+        onChainGamePda,
+        onChainGame,
+        isMyOnChainTurn,
+        isMyFoldedOnChain,
+        betInFlight,
+        onChainGameId,
+        handleUserAction
+    ]);
+    */
+
+    // Handle game end - redirect to main page after showing winner
+    const handleGameEnd = useCallback(async () => {
+        console.log('[GameEnd] Game finished, preparing to reset...');
+        
+        // Reset all game state
+        setInGame(false);
+        setHandStarted(false);
+        setWaitingForPlayers(false);
+        setOnChainGamePda(null);
+        setOnChainPlayerPda(null);
+        setOnChainGame(null);
+        setOnChainPlayer(null);
+        setEntryQueued(false);
+        setEntryPaymentDone(false);
+        setPlayersSeated(false);
+        setBotsEnabled(false);
+        
+        // Generate new game ID for next game
+        setOnChainGameId(Math.floor(Date.now() / 1000));
+        
+        // Reset game state to lobby
+        setGameState(initializeLobby());
+        
+        // Refresh chip balance
+        if (chipMint && publicKey) {
+            await refreshChipBalance(chipMint, publicKey);
+        }
+        
+        setLobbyStatus('Game finished! Create a new game to play again.');
+        setOnChainStatus('');
+        console.log('[GameEnd] Reset complete, ready for new game');
+    }, [chipMint, publicKey]);
+
+    // Watch for game end (Finished status) - NO AUTO REDIRECT
+    // User will click "Return to Lobby" button manually to see results
+    useEffect(() => {
+        if (!onChainGame) return;
+        const statusKey = getStatusKey(onChainGame.status).toLowerCase();
+        if (statusKey === 'finished' && gameState.winners) {
+            console.log('[GameEnd] Game finished! Winners:', gameState.winners);
+            // Don't auto-redirect - let user see the results and click button
+        }
+    }, [onChainGame, gameState.winners]);
+
+    useEffect(() => {
+        if (!botsEnabled) return;
+        if (!onChainGamePda || !onChainGame) return;
+
+        const statusKey = getStatusKey(onChainGame.status);
+        if (!['PreFlop', 'Flop', 'Turn', 'River'].includes(statusKey)) return;
+
+        const interval = setInterval(() => {
+            if (!isMyOnChainTurn) {
+                turnStallRef.current = null;
+                return;
+            }
+            if (betInFlight) return;
+
+            const stallKey = `${onChainGameId}:${onChainGame.currentPlayerIndex}:${statusKey}:${onChainGame.currentBet ?? 0}`;
+            const stall = turnStallRef.current;
+            if (!stall || stall.key !== stallKey) {
+                turnStallRef.current = { key: stallKey, at: Date.now() };
+                return;
+            }
+
+            if (Date.now() - stall.at < 8000) return;
+
+            const lastAuto = autoActTurnRef.current;
+            if (lastAuto && lastAuto.key === stallKey && Date.now() - lastAuto.at < 12000) {
+                return;
+            }
+
+            const onChainCurrentBet = Number(onChainGame?.currentBet ?? gameState.currentBet ?? 0);
+            const myOnChainBet = Number(onChainPlayer?.currentBet ?? myPlayer?.currentBet ?? 0);
+            const toCall = Math.max(0, onChainCurrentBet - myOnChainBet);
+            autoActTurnRef.current = { key: stallKey, at: Date.now() };
+            setOnChainStatus('Auto-acting to avoid stall...');
+            handleUserAction(toCall > 0 ? 'fold' : 'check');
+        }, 1500);
+
+        return () => clearInterval(interval);
+    }, [
+        botsEnabled,
+        onChainGamePda,
+        onChainGame,
+        onChainGameId,
+        isMyOnChainTurn,
+        betInFlight,
+        onChainPlayer?.currentBet,
+        myPlayer?.currentBet,
+        gameState.currentBet,
+        handleUserAction
+    ]);
+
   const handleNextHand = () => {
+      console.log('[DealNextHand] local start', {
+          handStarted,
+          stage: gameState.stage,
+          winners: gameState.winners
+      });
       setHandStarted(true);
       setGameState(prev => startNewHand(prev));
   };
 
   const handleNextHandOnChain = async () => {
+      console.log('[DealNextHand] on-chain start', {
+          connected,
+          publicKey: publicKey?.toBase58(),
+          programId,
+          onChainGamePda: onChainGamePda?.toBase58(),
+          onChainPlayerPda: onChainPlayerPda?.toBase58(),
+          status: onChainGame ? getStatusKey(onChainGame.status) : 'unknown'
+      });
       if (!programId || !connected || !publicKey || !anchorWallet || !onChainGamePda) {
+          console.warn('[DealNextHand] missing on-chain prerequisites, falling back to local');
           handleNextHand();
           return;
       }
@@ -882,8 +1428,11 @@ export default function App() {
           const programKey = new PublicKey(programId);
           const gameAccount = await fetchGame({ connection, wallet: anchorWallet, programId: programKey, gamePda: onChainGamePda });
           const statusKey = getStatusKey(gameAccount.status).toLowerCase();
-          const shouldResolve = statusKey === 'showdown' || statusKey === 'finished';
-          setOnChainStatus(shouldResolve ? 'Queueing MPC showdown...' : 'Resetting hand on-chain...');
+          console.log('[DealNextHand] fetched game', {
+              statusKey,
+              currentPlayerIndex: gameAccount.currentPlayerIndex,
+              players: gameAccount.players?.length ?? 0
+          });
           const remainingPlayerStates = (gameAccount.players ?? [])
               .map((playerKey: string | PublicKey) => {
                   try {
@@ -894,38 +1443,130 @@ export default function App() {
               })
               .filter((key): key is PublicKey => Boolean(key))
               .map((playerKey) => derivePlayerStatePda(programKey, onChainGamePda, playerKey)[0]);
+          const uniqueRemainingPlayerStates = Array.from(
+              new Map(remainingPlayerStates.map((pda) => [pda.toBase58(), pda])).values()
+          );
+          console.log('[DealNextHand] remaining player states', {
+              count: remainingPlayerStates.length,
+              unique: uniqueRemainingPlayerStates.length
+          });
 
-                    const result = shouldResolve
-                            ? await queueEvaluateHand({
-                                    connection,
-                                    wallet: anchorWallet,
-                                    programId: programKey,
-                                    gamePda: onChainGamePda,
-                                    clusterOffset,
-                                    remainingPlayerStates,
-                                    mxeNonce: BigInt('0x' + Array.from(crypto.getRandomValues(new Uint8Array(16))).map(b => b.toString(16).padStart(2, '0')).join('')),
-                                })
-                            : await resetHand({
-                                    connection,
-                                    wallet: anchorWallet,
-                                    programId: programKey,
-                                    gamePda: onChainGamePda,
-                                    remainingPlayerStates,
-                                });
-          setLastSignature(result.signature);
-          setOnChainStatus(shouldResolve ? 'Showdown queued. Waiting for MPC...' : 'Hand reset. Start a new hand.');
-          setHandStarted(false);
-          setGameState(initializeLobby());
-          setLobbyStatus(shouldResolve ? 'Showdown queued. Waiting for MPC...' : 'Hand reset. Seat players and start hand.');
-      } catch (error) {
+          // Save pot before resolve (it will be reset to 0)
+          const potBeforeResolve = Number(preGame.pot ?? 0);
+          console.log('[DealNextHand] pot before resolve:', potBeforeResolve);
+
+          if (statusKey === 'showdown') {
+              setOnChainStatus('Resolving showdown on-chain...');
+              // Send all player states so pot can be distributed
+              const result = await resolveShowdown({
+                  connection,
+                  wallet: anchorWallet,
+                  programId: programKey,
+                  gamePda: onChainGamePda,
+                  remainingPlayerStates: uniqueRemainingPlayerStates,
+              });
+              console.log('[DealNextHand] resolveShowdown', { signature: result.signature });
+              setLastSignature(result.signature);
+              await refreshOnChainState(onChainGamePda, onChainPlayerPda ?? undefined);
+              
+              // Transfer SPL token winnings to winner
+              if (chipMint && potBeforeResolve > 0 && gameState.winners && gameState.winners.length > 0) {
+                  try {
+                      const winnerPlayer = gameState.players.find(p => gameState.winners?.includes(p.id));
+                      if (winnerPlayer) {
+                          // Find winner's public key from on-chain players
+                          const winnerIdx = gameState.players.findIndex(p => p.id === winnerPlayer.id);
+                          const winnerPubkey = preGame.players?.[winnerIdx];
+                          if (winnerPubkey && !winnerPubkey.equals(PublicKey.default)) {
+                              setOnChainStatus('Transferring winnings to winner...');
+                              const winAmount = Math.floor(potBeforeResolve / gameState.winners.length);
+                              await transferWinnings({
+                                  connection,
+                                  wallet,
+                                  mint: chipMint,
+                                  winner: winnerPubkey,
+                                  amount: winAmount,
+                              });
+                              console.log(`[DealNextHand] Transferred ${winAmount} chips to winner ${winnerPubkey.toBase58()}`);
+                          }
+                      }
+                  } catch (err) {
+                      console.warn('[DealNextHand] Failed to transfer winnings:', err);
+                  }
+              }
+          }
+
+          const postResolve = await fetchGame({ connection, wallet: anchorWallet, programId: programKey, gamePda: onChainGamePda });
+          const postStatus = getStatusKey(postResolve.status).toLowerCase();
+          console.log('[DealNextHand] postResolve status', { postStatus });
+          if (postStatus === 'finished') {
+              setOnChainStatus('Resetting hand on-chain...');
+              // Send all player states so hasFolded can be cleared
+              const result = await resetHand({
+                  connection,
+                  wallet: anchorWallet,
+                  programId: programKey,
+                  gamePda: onChainGamePda,
+                  remainingPlayerStates: uniqueRemainingPlayerStates,
+              });
+              console.log('[DealNextHand] resetHand', { signature: result.signature });
+              setLastSignature(result.signature);
+              await refreshOnChainState(onChainGamePda, onChainPlayerPda ?? undefined);
+              if (chipMint && publicKey) {
+                  await refreshChipBalance(chipMint, publicKey);
+              }
+              setHandStarted(false);
+              setGameState((prev) => ({
+                  ...prev,
+                  stage: 'preflop',
+                  pot: 0,
+                  currentBet: 0,
+                  communityCards: [],
+                  encryptedCommunityCards: 0,
+                  winners: undefined,
+                  lastAction: 'Hand reset on-chain',
+                  players: prev.players.map((player) => ({
+                      ...player,
+                      isActive: false,
+                      isFolded: false,
+                      isAllIn: false,
+                      currentBet: 0,
+                      cards: []
+                  }))
+              }));
+              setLobbyStatus('Hand reset. Seat players and start hand.');
+              return;
+          }
+
+          setOnChainStatus('Showdown still pending. Waiting for MPC/resolve.');
+      } catch (error: any) {
+          console.error('[DealNextHand] failed', error);
+          if (error?.transactionLogs) {
+              console.error('[DealNextHand] transactionLogs', error.transactionLogs);
+          }
           setOnChainStatus(formatError(error));
       }
   };
 
   const handleStartHandMpc = async () => {
       setMxeNotReady(false);
+      // Clear local fold state for new hand
+      setGameState((prev) => ({
+          ...prev,
+          players: prev.players.map((p) => ({
+              ...p,
+              isFolded: false,
+              currentBet: 0,
+              isAllIn: false
+          }))
+      }));
       if (!playersSeated) {
           setLobbyStatus('Seat players first');
+          return;
+      }
+
+      if (shuffleQueueInFlight) {
+          setLobbyStatus('MPC shuffle already in progress');
           return;
       }
 
@@ -969,6 +1610,7 @@ export default function App() {
       }
 
       try {
+          setShuffleQueueInFlight(true);
           const programKey = new PublicKey(programId);
           const resolvedPlayerPda = onChainPlayerPda ?? derivePlayerStatePda(programKey, onChainGamePda, publicKey)[0];
 
@@ -1002,19 +1644,28 @@ export default function App() {
           const nonceBytes = crypto.getRandomValues(new Uint8Array(16));
           const clientNonce = BigInt('0x' + Array.from(nonceBytes).map(b => b.toString(16).padStart(2, '0')).join(''));
 
-          const result = await queueShuffleAndDealCardsV3({
-              connection,
-              wallet: anchorWallet,
-              programId: programKey,
-              gamePda: onChainGamePda,
-              gameId: onChainGameId,
-              clusterOffset,
-              playerStatePda: resolvedPlayerPda,
-              clientPubkey: clientKeyRef.current,
-              shuffleSeed,
-              clientNonce
-          });
-          setLastSignature(result.signature);
+          try {
+              const result = await queueShuffleAndDealCardsV3({
+                  connection,
+                  wallet: anchorWallet,
+                  programId: programKey,
+                  gamePda: onChainGamePda,
+                  gameId: onChainGameId,
+                  clusterOffset,
+                  playerStatePda: resolvedPlayerPda,
+                  clientPubkey: clientKeyRef.current,
+                  shuffleSeed,
+                  clientNonce
+              });
+              setLastSignature(result.signature);
+          } catch (queueError) {
+              const msg = formatError(queueError);
+              if (msg.includes('already been processed')) {
+                  setLastSignature('already-processed');
+              } else {
+                  throw queueError;
+              }
+          }
           setOnChainStatus('MPC shuffle queued');
           setHandStarted(true);
           setGameState(prev => {
@@ -1098,6 +1749,8 @@ export default function App() {
               return;
           }
           setLobbyStatus(message);
+      } finally {
+          setShuffleQueueInFlight(false);
       }
   };
 
@@ -1140,8 +1793,13 @@ export default function App() {
             updateEntryStatus('Connect wallet to request private entry');
             return;
         }
+        if (entryQueueInFlight) {
+            updateEntryStatus('Private entry already in progress');
+            return;
+        }
 
         try {
+              setEntryQueueInFlight(true);
               if (!clientKeyRef.current) {
                   ensureClientKeypair();
               }
@@ -1202,20 +1860,29 @@ export default function App() {
 
             if (!entryPaymentDone) {
                 updateEntryStatus('Paying entry fee with chips...');
-                const payment = await payEntryFee({
-                    connection,
-                    wallet,
-                    mint: chipMint,
-                    host: treasuryKey ?? hostKey,
-                    amount: chipAmount
-                });
-                setTxEntryPayment(payment.signature);
-                setEntryPaymentDone(true);
-                setChipBalance((prev) => {
-                    const current = Number(prev) || 0;
-                    const next = Math.max(0, current - chipAmount);
-                    return String(next);
-                });
+                try {
+                    const payment = await payEntryFee({
+                        connection,
+                        wallet,
+                        mint: chipMint,
+                        host: treasuryKey ?? hostKey,
+                        amount: chipAmount
+                    });
+                    setTxEntryPayment(payment.signature);
+                    setEntryPaymentDone(true);
+                    setChipBalance((prev) => {
+                        const current = Number(prev) || 0;
+                        const next = Math.max(0, current - chipAmount);
+                        return String(next);
+                    });
+                } catch (paymentError) {
+                    const msg = formatError(paymentError);
+                    if (msg.includes('already been processed')) {
+                        setEntryPaymentDone(true);
+                    } else {
+                        throw paymentError;
+                    }
+                }
                 // Don't refresh balance immediately - Solana tx may not be confirmed yet
                 // Balance will update on next manual refresh
             }
@@ -1229,18 +1896,27 @@ export default function App() {
             const clientNonce = BigInt('0x' + Array.from(nonceBytes).map(b => b.toString(16).padStart(2, '0')).join(''));
 
             updateEntryStatus('Queueing MPC entry proof...');
-            const queueResult = await queueProveEntryFee({
-                connection,
-                wallet: anchorWallet,
-                programId: programKey,
-                playerStatePda,
-                clusterOffset,
-                clientPubkey: clientKeyRef.current,
-                entryFee: BigInt(tableBuyIn),
-                clientNonce
-            });
-            setLastSignature(queueResult.signature);
-            setTxEntryQueue(queueResult.signature);
+            try {
+                const queueResult = await queueProveEntryFee({
+                    connection,
+                    wallet: anchorWallet,
+                    programId: programKey,
+                    playerStatePda,
+                    clusterOffset,
+                    clientPubkey: clientKeyRef.current,
+                    entryFee: BigInt(tableBuyIn),
+                    clientNonce
+                });
+                setLastSignature(queueResult.signature);
+                setTxEntryQueue(queueResult.signature);
+            } catch (queueError) {
+                const msg = formatError(queueError);
+                if (msg.includes('already been processed')) {
+                    setTxEntryQueue('already-processed');
+                } else {
+                    throw queueError;
+                }
+            }
             updateEntryStatus('Entry proof queued. Waiting for MPC callback...');
             setEntryQueued(true);
 
@@ -1291,6 +1967,8 @@ export default function App() {
             } else {
                 updateEntryStatus(message);
             }
+        } finally {
+            setEntryQueueInFlight(false);
         }
     };
 
@@ -1388,9 +2066,11 @@ export default function App() {
                             <li>Enter table & start hand</li>
                         </ol>
                     </div>
-                    <div className="mb-4 inline-flex items-center gap-2 px-3 py-2 rounded-full border border-neon-blue/30 bg-neon-blue/10 text-neon-blue text-[11px] animate-pulse">
-                        {flowStep}
-                    </div>
+                    {showFlowStep && (
+                        <div className="mb-4 inline-flex items-center gap-2 px-3 py-2 rounded-full border border-neon-blue/30 bg-neon-blue/10 text-neon-blue text-[11px] animate-pulse">
+                            {flowStep}
+                        </div>
+                    )}
                     <div className="mb-4 text-[11px] text-white/70 space-y-1">
                         <div className="font-semibold text-white/80">Step Status</div>
                         <div>Chip purchase: {txChipPurchase ? 'done' : 'pending'} {txChipPurchase && (
@@ -1425,14 +2105,10 @@ export default function App() {
                             )}
                         </div>
                     )}
-                    {isInOnChainPlayers && mpcEncryptedPending && !entryStatus && !onChainStatus && (
-                        <div className="mb-4 text-[11px] text-amber-200/80">
-                            MPC waiting: encrypted cards/community pending.
-                        </div>
-                    )}
                     {onChainGamePda && (
                         <div className="mb-4 text-[11px] text-amber-200/80 border border-amber-300/30 rounded-md px-3 py-2 bg-black/40">
-                            Demo Notice: Devnet MPC callbacks can be delayed. UI uses fallback to keep the game flowing.
+                            MPC mode: {mpcMode === 'devnet-fallback' ? 'Devnet (fallback enabled)' : 'Localnet (strict MPC)'}.
+                            {mpcMode === 'devnet-fallback' && ' Callback delays are expected; UI continues with demo fallback.'}
                         </div>
                     )}
                     <div className="mb-4 text-[10px] text-white/60 space-y-1">
@@ -1484,7 +2160,8 @@ export default function App() {
                         <div className="flex flex-wrap gap-2 justify-center">
                             <button
                                 onClick={() => void handleCreateGameOnChain()}
-                                className="px-4 py-2 rounded-full text-[10px] font-bold tracking-widest uppercase bg-neon-blue/20 text-neon-blue border border-neon-blue/40 hover:bg-neon-blue/30"
+                                disabled={createGameInFlight || Boolean(txCreateGame)}
+                                className={`px-4 py-2 rounded-full text-[10px] font-bold tracking-widest uppercase border ${createGameInFlight || txCreateGame ? 'bg-white/10 text-white/40 border-white/10 cursor-not-allowed' : 'bg-neon-blue/20 text-neon-blue border-neon-blue/40 hover:bg-neon-blue/30'}`}
                             >
                                 Create Game
                             </button>
@@ -1598,11 +2275,13 @@ export default function App() {
               </div>
           </div>
 
-          <div className="absolute top-28 left-1/2 -translate-x-1/2 pointer-events-none">
-              <div className="text-[11px] px-4 py-1 rounded-full bg-black/60 border border-white/10 text-white/80 animate-pulse">
-                  {flowStep}
+          {showFlowStep && (
+              <div className="absolute top-28 left-1/2 -translate-x-1/2 pointer-events-none">
+                  <div className="text-[11px] px-4 py-1 rounded-full bg-black/60 border border-white/10 text-white/80 animate-pulse">
+                      {flowStep}
+                  </div>
               </div>
-          </div>
+          )}
 
           <div className="absolute top-28 right-6 pointer-events-none hidden md:block">
               <div className="text-[10px] px-3 py-2 rounded-xl bg-black/60 border border-white/10 text-white/70 space-y-1 pointer-events-auto">
@@ -1648,7 +2327,15 @@ export default function App() {
                                 </span>
                             </div>
                             <button
-                                onClick={() => setBotsEnabled(prev => !prev)}
+                                onClick={() => {
+                                    if (!botsEnabled) {
+                                        setBotsEnabled(true);
+                                        setWaitingForPlayers(true);
+                                    } else {
+                                        setBotsEnabled(false);
+                                        setWaitingForPlayers(false);
+                                    }
+                                }}
                                 className={`px-3 py-2 rounded-full border text-[10px] font-bold tracking-widest uppercase transition-colors backdrop-blur-md shadow-lg ${botsEnabled ? 'bg-emerald-500/20 text-emerald-200 border-emerald-400/40 hover:bg-emerald-500/30' : 'bg-slate-500/20 text-slate-200 border-slate-300/30 hover:bg-slate-500/30'}`}
                                 title="Toggle frontend bots"
                             >
@@ -1818,15 +2505,50 @@ export default function App() {
 
       {/* Main Game Container */}
       <main className="h-screen w-screen flex items-center justify-center p-4 pt-16 pb-32 overflow-hidden perspective-[1200px]">
-         <PokerTable gameState={gameState} myPlayerId={myPlayerId} showHeroCards={showMyCards} />
+         <PokerTable gameState={gameState} myPlayerId={myPlayerId} showHeroCards={showMyCards && !waitingForPlayers} />
 
-         {onChainGamePda && (
+         {/* JOINING PLAYERS OVERLAY */}
+         {waitingForPlayers && (
+             <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md">
+                 <div className="text-center animate-pulse">
+                     <div className="text-6xl font-display text-neon-blue mb-4 drop-shadow-[0_0_30px_rgba(0,240,255,0.8)]">
+                         JOINING PLAYERS...
+                     </div>
+                     <div className="text-2xl text-white/80 mb-6">
+                         {onChainGame?.players?.filter((p: any) => p && !p.equals?.(PublicKey.default) && p.toBase58?.() !== PublicKey.default.toBase58()).length ?? 0} / 4 Players
+                     </div>
+                     <div className="flex justify-center gap-4">
+                         {[0, 1, 2, 3].map((i) => {
+                             const players = onChainGame?.players ?? [];
+                             const hasPlayer = players[i] && !players[i].equals?.(PublicKey.default) && players[i].toBase58?.() !== PublicKey.default.toBase58();
+                             return (
+                                 <div 
+                                     key={i}
+                                     className={`w-16 h-16 rounded-full border-4 flex items-center justify-center text-2xl transition-all duration-500 ${
+                                         hasPlayer 
+                                             ? 'bg-emerald-500/30 border-emerald-400 text-emerald-300 shadow-[0_0_20px_rgba(16,185,129,0.5)]' 
+                                             : 'bg-gray-700/30 border-gray-500 text-gray-400 animate-pulse'
+                                     }`}
+                                 >
+                                     {hasPlayer ? '✓' : '?'}
+                                 </div>
+                             );
+                         })}
+                     </div>
+                     <div className="mt-8 text-sm text-white/50">
+                         Waiting for bots to join the table...
+                     </div>
+                 </div>
+             </div>
+         )}
+
+         {onChainGamePda && !waitingForPlayers && (
              <div className="fixed top-16 left-1/2 -translate-x-1/2 bg-black/60 backdrop-blur-md px-4 py-2 rounded-full border border-amber-300/40 text-[11px] text-amber-200/80 shadow-lg z-40">
                  Demo Notice: Devnet MPC callbacks can be delayed. UI uses fallback to keep the game flowing.
              </div>
          )}
 
-                 {!handStarted && (
+                 {!handStarted && !waitingForPlayers && (
                         <div className="absolute inset-0 z-40 flex items-center justify-center pointer-events-none">
                             <div className="pointer-events-auto text-center bg-black/70 border border-white/10 rounded-2xl px-8 py-6 shadow-[0_0_40px_rgba(0,0,0,0.5)]">
                                 <div className="text-xs uppercase tracking-widest text-white/60 mb-2">Lobby</div>
@@ -1874,21 +2596,38 @@ export default function App() {
          {/* Showdown Result Overlay */}
          {gameState.winners && (
             <div className="absolute inset-0 z-50 flex items-center justify-center pointer-events-none">
-                <div className="pointer-events-auto text-center animate-in fade-in zoom-in duration-300">
-                    <button 
-                        onClick={handleNextHandOnChain}
-                        className="bg-gradient-to-b from-neon-blue to-blue-600 hover:from-cyan-300 hover:to-blue-500 text-black font-display font-bold text-xl px-10 py-4 rounded-full shadow-[0_0_50px_rgba(0,240,255,0.5)] border-2 border-white/20 transition-all flex items-center gap-3 transform hover:scale-105 active:scale-95"
-                    >
-                        <RotateCcw className="w-6 h-6" />
-                        DEAL NEXT HAND
-                    </button>
+                <div className="pointer-events-auto text-center animate-in fade-in zoom-in duration-300 space-y-4">
+                    <div className="bg-black/80 rounded-xl p-6 border-2 border-neon-blue/50 shadow-[0_0_30px_rgba(0,240,255,0.3)]">
+                        <h2 className="text-2xl font-display text-neon-blue mb-2">🏆 WINNER 🏆</h2>
+                        <p className="text-white text-xl font-bold">{gameState.winners.map(w => w.name).join(', ')}</p>
+                        <p className="text-green-400 text-lg">Won {lastWinPot > 0 ? lastWinPot : gameState.pot} chips!</p>
+                    </div>
+                    <div className="flex gap-4 justify-center">
+                        <button 
+                            onClick={handleNextHandOnChain}
+                            className="bg-gradient-to-b from-neon-blue to-blue-600 hover:from-cyan-300 hover:to-blue-500 text-black font-display font-bold text-xl px-10 py-4 rounded-full shadow-[0_0_50px_rgba(0,240,255,0.5)] border-2 border-white/20 transition-all flex items-center gap-3 transform hover:scale-105 active:scale-95"
+                        >
+                            <RotateCcw className="w-6 h-6" />
+                            DEAL NEXT HAND
+                        </button>
+                        <button 
+                            onClick={handleGameEnd}
+                            className="bg-gradient-to-b from-gray-600 to-gray-800 hover:from-gray-500 hover:to-gray-700 text-white font-display font-bold text-xl px-10 py-4 rounded-full shadow-lg border-2 border-white/20 transition-all flex items-center gap-3 transform hover:scale-105 active:scale-95"
+                        >
+                            Return to Lobby
+                        </button>
+                    </div>
                 </div>
                         </div>
                  )}
             </main>
 
             {/* Controls */}
-            {handStarted && myPlayer && !myPlayer.isFolded && myPlayer.isActive && !gameState.winners && (!mpcEncryptedPending || (Boolean(onChainGame) && isMyOnChainTurn)) && (
+            {handStarted && myPlayer && !gameState.winners && (!mpcEncryptedPending || (Boolean(onChainGame) && isMyOnChainTurn)) && (
+                (onChainGamePda
+                    ? (isMyOnChainTurn && !isMyFoldedOnChain)
+                    : (!myPlayer.isFolded && myPlayer.isActive)
+                ) && (
                 <BetControls
                     currentCallAmount={gameState.currentBet - myPlayer.currentBet}
                     currentTotalBet={gameState.currentBet}
@@ -1898,7 +2637,7 @@ export default function App() {
                     onAction={handleUserAction}
                     disabled={betInFlight || (Boolean(onChainGame) && !isMyOnChainTurn)}
                 />
-            )}
+            ))}
 
             {showMpcWaiting && (
                 <div className="fixed top-6 left-1/2 -translate-x-1/2 bg-black/60 backdrop-blur-md px-4 py-2 rounded-full border border-amber-300/40 text-[11px] text-amber-200/80 shadow-lg z-40">
@@ -1907,14 +2646,22 @@ export default function App() {
             )}
 
             {/* Waiting Indicator */}
-            {!myPlayer?.isActive && !myPlayer?.isFolded && !gameState.winners && gameState.players.some((p) => p.isActive) && (
+            {!(onChainGamePda ? isMyOnChainTurn : myPlayer?.isActive) && !(onChainGamePda ? isMyFoldedOnChain : myPlayer?.isFolded) && !gameState.winners && gameState.players.some((p) => p.isActive) && (
                 <div className="fixed bottom-32 left-1/2 -translate-x-1/2 bg-black/60 backdrop-blur-md px-6 py-2 rounded-full border border-neon-blue/20 flex items-center gap-3 shadow-xl z-40">
                     <div className="w-4 h-4 border-2 border-neon-blue border-t-transparent rounded-full animate-spin" />
                     <span className="font-display text-sm tracking-widest text-neon-blue">OPPONENTS THINKING</span>
                 </div>
             )}
 
-            <div className="fixed bottom-24 right-6 z-50 pointer-events-auto">
+            <div className="fixed bottom-24 right-6 z-50 pointer-events-auto flex flex-col gap-2 items-end">
+                {onChainGamePda && handStarted && !gameState.winners && isMyOnChainTurn && (
+                    <button
+                        onClick={handlePassTurn}
+                        className="rounded-full bg-amber-500/20 text-amber-200 border border-amber-400/40 px-4 py-2 text-[11px] font-bold tracking-widest uppercase shadow-lg"
+                    >
+                        Pass Turn
+                    </button>
+                )}
                 <button
                     onClick={() => void handleNextHandOnChain()}
                     className="rounded-full bg-emerald-500/20 text-emerald-200 border border-emerald-400/40 px-4 py-2 text-[11px] font-bold tracking-widest uppercase shadow-lg"

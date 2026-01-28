@@ -1,3 +1,6 @@
+# Large local archives
+frontend/solana.tar.bz2
+frontend/solana-2.2.2.tar.bz2
 # Sensitive keys
 .keys/
 **/*keypair*.json

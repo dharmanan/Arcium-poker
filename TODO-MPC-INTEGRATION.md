@@ -6,6 +6,13 @@
 - [x] MPC callback mekanizması çalışıyor
 - [x] Frontend akışı tamamlandı (Create Game → Private Entry → Enter Table)
 
+## Güncel Tespitler (28 Ocak 2026)
+- [ ] **Showdown akışı eksik:** `evaluate_hand_v2` Rust tarafında yok (lib.rs içinde `queue_evaluate_hand` ve callback bulunmuyor).
+- [ ] **Reset/Resolve instruction eksik:** Frontend `resetHand` ve `resolveShowdown` çağırıyor ama program tarafında instruction yok.
+- [ ] **Bot betleri takılıyor:** Bot raise miktarı bazen mevcut chip'i aşıyor → `InsufficientChips` ile tur kilitleniyor.
+- [ ] **UI senkronu eksik:** On-chain `player_state` (chips/current_bet/has_folded) UI oyuncularına yansımıyor → çağrı miktarları ve bakiyeler yanlış görünüyor.
+- [ ] **Devnet executor/callback sorunu:** Computation finalize oluyor ama callback submit edilmiyor → devnet'te gerçek MPC sonucu gelmiyor. UI fallback zorunlu.
+
 ## Yapılacaklar 🚀
 
 ### 1. `shuffle_and_deal_cards_v3` Circuit Entegrasyonu
@@ -46,12 +53,12 @@
 - [ ] Circuit finalize edilmiş mi kontrol et
 
 #### 2.2 Program Tarafı (Rust)
-- [ ] `queue_evaluate_hand` instruction'ını incele
+- [x] `queue_evaluate_hand` instruction'ı eklendi
 - [ ] Circuit input parametrelerini doğrula:
   - `encrypted_hands[]` (şifreli eller)
   - `community_cards[]` (ortak kartlar - varsa)
-- [ ] Callback function'ı incele (`evaluate_hand_callback`)
-- [ ] Kazananı belirle ve pot'u dağıt
+- [x] Callback function'ı eklendi (`evaluate_hand_callback`)
+- [~] Kazananı belirle ve pot'u dağıt (devnet fallback: aktif oyunculara split; gerçek MPC sonucu localnet)
 
 #### 2.3 Frontend Tarafı
 - [ ] `solanaGameService.ts`'e `queueEvaluateHand` fonksiyonu ekle
@@ -73,6 +80,10 @@
   - `WaitingForMPC` - MPC callback bekleniyor
 - [ ] Her MPC işlemi için timeout/retry mekanizması
 
+#### 3.4 Eksik Instruction'lar
+- [x] `reset_hand` instruction (pot/current_bet/hand reset + next hand)
+- [x] `resolve_showdown` instruction (winners + chips dağıtımı)
+
 #### 3.2 Multi-Player Desteği
 - [ ] Host olmayan oyuncular için `joinGame` akışı test et
 - [ ] Her oyuncunun kendi private key'i ile decrypt yapması
@@ -81,6 +92,7 @@
 #### 3.3 Betting Round Entegrasyonu
 - [ ] Bet/Call/Raise/Fold aksiyonları MPC ile mi olacak?
 - [ ] Chip bakiyesi gizli mi olacak?
+- [ ] Bot/Frontend bet miktarı için on-chain `player_state` senkronu
 
 ---
 
@@ -114,7 +126,7 @@
 7. Kazanan açıklanır
 
 #### 5.2 Dokümantasyon
-- [ ] README.md güncelle - MPC akışını açıkla
+- [ ] README.md güncelle - MPC akışını açıkla (devnet fallback + localnet gerçek MPC)
 - [ ] Mimari diyagram ekle
 - [ ] Video demo kaydet
 
@@ -164,4 +176,8 @@ Input 1 (Shared): { player_hands: [[u8; 5]; N], community_cards: [u8; 5] }
 ---
 
 **Son Güncelleme:** 25 Ocak 2026
-**Sonraki Adım:** MPC community cards decrypt/reveal + shuffle testleri
+**Sonraki Adım:** Localnet/MXE kurulum dokümantasyonu + gerçek MPC callback demo
+
+## Demo Modları (Net Açıklama)
+- **Devnet:** MPC queue TX'leri gönderilir, ancak executor callback submit etmediği için sonuç gelmez. UI fallback ile akış sürer.
+- **Localnet/MXE:** Executor çalıştırılır, gerçek MPC callback gelir ve showdown sonuçlanır.

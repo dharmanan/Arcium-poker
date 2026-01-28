@@ -115,6 +115,9 @@ export const createGame = async (params: {
   const [gamePda] = deriveGamePda(programId, host, gameId);
   const [playerStatePda] = derivePlayerStatePda(programId, gamePda, host);
 
+  // Get fresh blockhash to avoid "transaction already processed" errors
+  const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash('confirmed');
+
   const signature = await program.methods
     .createGame(new BN(gameId), new BN(buyInLamports))
     .accounts({
@@ -123,7 +126,17 @@ export const createGame = async (params: {
       playerState: playerStatePda,
       systemProgram: SystemProgram.programId
     })
-    .rpc();
+    .rpc({
+      skipPreflight: false,
+      commitment: 'confirmed'
+    });
+
+  // Confirm the transaction
+  await connection.confirmTransaction({
+    signature,
+    blockhash,
+    lastValidBlockHeight
+  }, 'confirmed');
 
   return { signature, gamePda, playerStatePda };
 };
@@ -140,6 +153,9 @@ export const joinGame = async (params: {
   const player = wallet.publicKey as PublicKey;
   const [playerStatePda] = derivePlayerStatePda(programId, gamePda, player);
 
+  // Get fresh blockhash to avoid "transaction already processed" errors
+  const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash('confirmed');
+
   const signature = await program.methods
     .joinGame(new BN(buyInLamports))
     .accounts({
@@ -148,7 +164,17 @@ export const joinGame = async (params: {
       playerState: playerStatePda,
       systemProgram: SystemProgram.programId
     })
-    .rpc();
+    .rpc({
+      skipPreflight: false,
+      commitment: 'confirmed'
+    });
+
+  // Confirm the transaction
+  await connection.confirmTransaction({
+    signature,
+    blockhash,
+    lastValidBlockHeight
+  }, 'confirmed');
 
   return { signature, playerStatePda };
 };
@@ -206,7 +232,17 @@ export const placeBet = async (params: {
     );
   }
 
-  const signature = await method.rpc();
+  const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash('confirmed');
+  const signature = await method.rpc({
+    skipPreflight: false,
+    commitment: 'confirmed'
+  });
+
+  await connection.confirmTransaction({
+    signature,
+    blockhash,
+    lastValidBlockHeight
+  }, 'confirmed');
 
   return { signature };
 };
@@ -324,6 +360,8 @@ export const queueShuffleAndDealCardsV3 = async (params: {
     throw new Error('Computation definition not initialized. Run scripts/init-devnet.ts');
   }
 
+  const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash('confirmed');
+
   const signature = await (program.methods as any)
     .queueShuffleAndDealCardsV3(
       computationOffset,
@@ -348,7 +386,16 @@ export const queueShuffleAndDealCardsV3 = async (params: {
       game: gamePda,
       playerState: playerStatePda
     })
-    .rpc();
+    .rpc({
+      skipPreflight: false,
+      commitment: 'confirmed'
+    });
+
+  await connection.confirmTransaction({
+    signature,
+    blockhash,
+    lastValidBlockHeight
+  }, 'confirmed');
 
   return { signature };
 };
@@ -480,6 +527,8 @@ export const queueProveEntryFee = async (params: {
     throw new Error('Computation definition not initialized. Run scripts/init-devnet.ts');
   }
 
+  const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash('confirmed');
+
   const signature = await (program.methods as any)
     .queueProveEntryFee(
       computationOffset,
@@ -502,7 +551,16 @@ export const queueProveEntryFee = async (params: {
       arciumProgram: ARCIUM_PROGRAM_ID,
       playerState: playerStatePda
     })
-    .rpc();
+    .rpc({
+      skipPreflight: false,
+      commitment: 'confirmed'
+    });
+
+  await connection.confirmTransaction({
+    signature,
+    blockhash,
+    lastValidBlockHeight
+  }, 'confirmed');
 
   return { signature, computationOffset };
 };

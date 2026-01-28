@@ -455,7 +455,7 @@ const placeBotBet = async (
   const bigBlindRaw = Number(gameAccount.bigBlind ?? gameAccount.big_blind ?? 0);
   const bigBlind = bigBlindRaw > 0 ? bigBlindRaw : Math.max(10, currentBet || 100);
   
-  // Simple bot strategy based on game state and pot odds
+  // Advanced bot strategy with position awareness and bluff logic
   const makeDecision = (): { action: 'fold' | 'call' | 'raise'; raiseAmount: number } => {
     // Can't afford to call - fold
     if (callAmount > chips) {
@@ -471,52 +471,102 @@ const placeBotBet = async (
     // Aggression increases as game progresses
     const status = normalizeStatus(gameAccount.status);
     const stageAggression: Record<string, number> = {
-      'preflop': 0.15,
-      'flop': 0.25,
-      'turn': 0.35,
-      'river': 0.45,
+      'preflop': 0.20,
+      'flop': 0.30,
+      'turn': 0.40,
+      'river': 0.50,
     };
-    const baseAggression = stageAggression[status] ?? 0.2;
+    const baseAggression = stageAggression[status] ?? 0.25;
     
     // Stack-based decisions
     const stackRatio = chips / (pot + 1);
     
+    // Position awareness - later position = more aggressive
+    const playerCount = gameAccount.players?.filter((p: any) => p && !p.equals?.(PublicKey.default)).length ?? 4;
+    const currentIdx = Number(gameAccount.currentPlayerIndex ?? gameAccount.current_player_index ?? 0);
+    const positionBonus = (currentIdx / playerCount) * 0.15; // 0-15% bonus for late position
+    
+    // Bluff frequency - higher when pot is small or in late position
+    const bluffChance = (pot < bigBlind * 4 ? 0.25 : 0.12) + positionBonus;
+    
+    // Calculate effective aggression
+    const effectiveAggression = Math.min(baseAggression + positionBonus, 0.60);
+    
     // Decision logic:
-    // 1. If free to check (callAmount = 0), sometimes raise
+    // 1. If free to check (callAmount = 0), often bet for value or bluff
     if (callAmount === 0) {
-      if (luck < baseAggression && chips >= bigBlind * 2) {
-        // Bet: 50-100% of pot, min 2x big blind
+      // Continuation bet / value bet / bluff
+      if (luck < effectiveAggression && chips >= bigBlind * 2) {
+        // Bet sizing: 40-80% of pot
+        const betPercent = 0.4 + luck * 0.4;
         const betSize = Math.min(
-          Math.max(Math.floor(pot * (0.5 + luck * 0.5)), bigBlind * 2),
-          Math.max(bigBlind * 4, Math.floor(chips / 6))
+          Math.max(Math.floor(pot * betPercent), bigBlind * 2),
+          Math.max(bigBlind * 6, Math.floor(chips / 4))
         );
         return { action: 'raise', raiseAmount: betSize };
       }
       return { action: 'call', raiseAmount: 0 }; // Check
     }
     
-    // 2. Facing a bet - evaluate
-    // Fold if pot odds are bad and we're not feeling lucky
-    if (potOdds > 0.4 && luck < 0.3) {
-      return { action: 'fold', raiseAmount: 0 };
-    }
+    // 2. Facing a bet - evaluate with improved logic
     
-    // 3. Sometimes raise instead of just calling (bluff or value)
-    if (luck < baseAggression * 0.7 && chips >= callAmount + bigBlind * 2 && stackRatio > 1) {
-      // Raise: 2-3x current bet
-      const raiseMultiplier = 2 + Math.random();
+    // Big bet (> 60% pot) - be more selective
+    const betToPotRatio = callAmount / (pot + 1);
+    
+    // Semi-bluff / re-raise opportunity
+    if (luck < bluffChance && chips >= callAmount * 3 && stackRatio > 2) {
+      // Re-raise as a bluff or semi-bluff
       const raiseSize = Math.min(
-        Math.floor(Math.max(currentBet, bigBlind) * raiseMultiplier),
-        Math.max(bigBlind * 4, Math.floor(chips / 6))
+        Math.floor(callAmount * (2.5 + luck)),
+        Math.max(bigBlind * 8, Math.floor(chips / 3))
       );
       return { action: 'raise', raiseAmount: raiseSize };
     }
     
-    // 4. Default: call
+    // Fold if facing big bet and not getting odds
+    if (betToPotRatio > 0.5 && potOdds > 0.35 && luck < 0.40) {
+      return { action: 'fold', raiseAmount: 0 };
+    }
+    
+    // 3. Value raise when we're feeling strong
+    if (luck < effectiveAggression * 0.6 && chips >= callAmount + bigBlind * 3 && stackRatio > 1.5) {
+      // Raise: 2.2-3.5x current bet
+      const raiseMultiplier = 2.2 + Math.random() * 1.3;
+      const raiseSize = Math.min(
+        Math.floor(Math.max(currentBet, bigBlind) * raiseMultiplier),
+        Math.max(bigBlind * 6, Math.floor(chips / 4))
+      );
+      return { action: 'raise', raiseAmount: raiseSize };
+    }
+    
+    // 4. Call more often in later streets (implied odds)
+    const callBonus = status === 'river' ? 0.15 : (status === 'turn' ? 0.10 : 0);
+    if (luck < 0.65 + callBonus || potOdds < 0.25) {
+      return { action: 'call', raiseAmount: 0 };
+    }
+    
+    // 5. Occasionally fold even with decent pot odds (balance)
+    if (luck < 0.20 && betToPotRatio > 0.3) {
+      return { action: 'fold', raiseAmount: 0 };
+    }
+    
+    // 6. Default: call
     return { action: 'call', raiseAmount: 0 };
   };
   
-  const decision = makeDecision();
+  let decision = makeDecision();
+  if (decision.action === 'raise') {
+    const maxRaise = Math.max(0, chips);
+    if (decision.raiseAmount > maxRaise) {
+      decision = {
+        action: callAmount > maxRaise ? 'fold' : 'call',
+        raiseAmount: 0
+      };
+    }
+  }
+  if (decision.action === 'call' && callAmount > chips) {
+    decision = { action: 'fold', raiseAmount: 0 };
+  }
   const shortAddr = provider.publicKey.toBase58().slice(0, 8);
 
   try {
@@ -727,6 +777,41 @@ const main = async () => {
         const currentPlayer = players[currentPlayerIndex];
         console.log(`[BOT] ${bot.keypair.publicKey.toBase58().slice(0,8)} status=${status} currentIdx=${currentPlayerIndex} currentPlayer=${currentPlayer?.toBase58()?.slice(0,8) ?? 'none'}`);
 
+        // Check if current player (host) is folded and needs turn skipped
+        if (["preflop", "flop", "turn", "river"].includes(status) && currentPlayer) {
+          const currentPlayerPda = derivePlayerStatePda(programId, gamePda, currentPlayer);
+          try {
+            const currentPlayerState = await (program as any).account.playerState.fetch(currentPlayerPda);
+            const isFolded = currentPlayerState.hasFolded ?? currentPlayerState.has_folded;
+            const isHost = currentPlayer.toBase58() === targetHost.toBase58();
+            if (isFolded && isHost && hostKeypair) {
+              console.log(`[BOT] Host is folded, using host keypair to skip turn`);
+              const hostProgram = getProgram(idl, programId, buildProvider(connection, hostKeypair));
+              const hostPlayerStatePda = derivePlayerStatePda(programId, gamePda, hostKeypair.publicKey);
+              const otherPlayerStates = allPlayerStates.filter(
+                (pda) => !pda.equals(hostPlayerStatePda)
+              );
+              try {
+                await (hostProgram.methods as any)
+                  .bet(new BN(0), { fold: {} })
+                  .accounts({
+                    game: gamePda,
+                    playerState: hostPlayerStatePda,
+                    player: hostKeypair.publicKey,
+                  })
+                  .remainingAccounts(otherPlayerStates.map((pubkey) => ({ pubkey, isSigner: false, isWritable: true })))
+                  .signers([hostKeypair])
+                  .rpc();
+                console.log(`[BOT] Host folded turn skipped successfully`);
+              } catch (foldErr) {
+                console.error(`[BOT] Host fold skip failed`, foldErr);
+              }
+            }
+          } catch (e) {
+            // Ignore fetch errors
+          }
+        }
+
         // Handle Dealing state - MPC shuffle callback pending
         if (status === "dealing" || status === "shuffling") {
           if (
@@ -774,27 +859,35 @@ const main = async () => {
             continue;
           }
 
-          // On devnet, MPC callback may not arrive. Use showdown directly.
+          // On devnet, MPC callback may not arrive. Resolve showdown directly.
           try {
             const hostProgram = getProgram(idl, programId, buildProvider(connection, hostKeypair));
             await (hostProgram.methods as any)
-              .showdown()
+              .resolveShowdown()
               .accounts({
                 game: gamePda,
+                host: hostKeypair.publicKey,
               })
               .remainingAccounts(allPlayerStates.map((pubkey) => ({ pubkey, isSigner: false, isWritable: true })))
               .signers([hostKeypair])
               .rpc();
             lastShowdownQueuedKey.set(resetKey, showdownKey);
             lastShowdownQueuedAt.set(resetKey, now);
-            console.log("[BOT] showdown sent (devnet bypass)");
+            console.log("[BOT] resolve_showdown sent (devnet bypass)");
           } catch (error) {
             const errMsg = String(error);
+            if (errMsg.includes("InstructionFallbackNotFound")) {
+              // Program does not include resolve_showdown yet; avoid calling showdown again (requires River).
+              lastShowdownQueuedKey.set(resetKey, showdownKey);
+              lastShowdownQueuedAt.set(resetKey, now);
+              console.warn("[BOT] resolve_showdown not available on-chain. Deploy updated program to finish showdown.");
+              continue;
+            }
             if (errMsg.includes("NotShowdownTime") || errMsg.includes("InvalidGameState")) {
               // Game state changed, skip
               continue;
             }
-            console.error("[BOT] showdown failed", error);
+            console.error("[BOT] resolve_showdown failed", error);
           }
           continue;
         }
@@ -817,6 +910,54 @@ const main = async () => {
           }
           continue;
         }
+
+        // Check if game is stuck on river (all players have equal bets but game didn't advance)
+        if (status === "river" && hostKeypair && hostKeypair.publicKey.toBase58() === targetHost.toBase58()) {
+          const currentBet = Number(gameAccount.currentBet ?? gameAccount.current_bet ?? 0);
+          // Check if all non-folded players have matched the current bet
+          let allPlayersMatched = true;
+          let nonFoldedCount = 0;
+          for (const pda of allPlayerStates) {
+            try {
+              const ps = await (program as any).account.playerState.fetch(pda);
+              const playerBet = Number(ps.currentBet ?? ps.current_bet ?? 0);
+              const isFolded = ps.hasFolded ?? ps.has_folded;
+              if (!isFolded) {
+                nonFoldedCount++;
+                if (playerBet < currentBet) {
+                  allPlayersMatched = false;
+                  break;
+                }
+              }
+            } catch {
+              // ignore
+            }
+          }
+          // If all players matched and we have at least 2 non-folded, try to force showdown
+          if (allPlayersMatched && nonFoldedCount >= 1) {
+            console.log(`[BOT] River stuck - all bets matched (currentBet=${currentBet}, nonFolded=${nonFoldedCount}). Attempting resolve_showdown...`);
+            try {
+              const hostProgram = getProgram(idl, programId, buildProvider(connection, hostKeypair));
+              await (hostProgram.methods as any)
+                .resolveShowdown()
+                .accounts({
+                  game: gamePda,
+                  host: hostKeypair.publicKey,
+                })
+                .remainingAccounts(allPlayerStates.map((pubkey) => ({ pubkey, isSigner: false, isWritable: true })))
+                .signers([hostKeypair])
+                .rpc();
+              console.log("[BOT] resolve_showdown sent (river stuck fix)");
+              continue;
+            } catch (showdownErr) {
+              const errMsg = String(showdownErr);
+              if (!errMsg.includes("NotShowdownTime") && !errMsg.includes("InvalidGameState")) {
+                console.error("[BOT] resolve_showdown failed (river stuck)", showdownErr);
+              }
+            }
+          }
+        }
+
         const turnKey = `${status}:${currentPlayerIndex}:${gameAccount.currentBet?.toString?.() ?? gameAccount.current_bet?.toString?.() ?? "0"}`;
         const cacheKey = bot.keypair.publicKey.toBase58();
         if (lastTurns.get(cacheKey) === turnKey) {

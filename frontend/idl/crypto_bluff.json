@@ -1,5 +1,5 @@
 {
-  "address": "4sme5shVTmrnyLdFrCv61KuW2rK7DPwMZ8zByvYovjgg",
+  "address": "3JPRmpPsWuCAb6KiudBaPG2o5t7duJ55gobsEgK1WDZa",
   "metadata": {
     "name": "crypto_bluff",
     "version": "0.1.0",
@@ -144,6 +144,272 @@
       ]
     },
     {
+      "name": "devnet_bypass_entry_fee",
+      "discriminator": [
+        72,
+        103,
+        31,
+        95,
+        163,
+        190,
+        195,
+        92
+      ],
+      "accounts": [
+        {
+          "name": "host",
+          "signer": true,
+          "relations": [
+            "game"
+          ]
+        },
+        {
+          "name": "player",
+          "relations": [
+            "player_state"
+          ]
+        },
+        {
+          "name": "game",
+          "writable": true,
+          "relations": [
+            "player_state"
+          ]
+        },
+        {
+          "name": "player_state",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  108,
+                  97,
+                  121,
+                  101,
+                  114,
+                  95,
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "game"
+              },
+              {
+                "kind": "account",
+                "path": "player"
+              }
+            ]
+          }
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "devnet_bypass_shuffle_and_deal",
+      "discriminator": [
+        41,
+        37,
+        71,
+        229,
+        114,
+        40,
+        5,
+        203
+      ],
+      "accounts": [
+        {
+          "name": "host",
+          "signer": true,
+          "relations": [
+            "game"
+          ]
+        },
+        {
+          "name": "game",
+          "writable": true
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "devnet_sync_chips",
+      "discriminator": [
+        40,
+        207,
+        109,
+        145,
+        31,
+        62,
+        28,
+        252
+      ],
+      "accounts": [
+        {
+          "name": "host",
+          "signer": true,
+          "relations": [
+            "game"
+          ]
+        },
+        {
+          "name": "player",
+          "relations": [
+            "player_state"
+          ]
+        },
+        {
+          "name": "game",
+          "writable": true,
+          "relations": [
+            "player_state"
+          ]
+        },
+        {
+          "name": "player_state",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  108,
+                  97,
+                  121,
+                  101,
+                  114,
+                  95,
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "game"
+              },
+              {
+                "kind": "account",
+                "path": "player"
+              }
+            ]
+          }
+        }
+      ],
+      "args": [
+        {
+          "name": "amount",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "evaluate_hand_v2_callback",
+      "discriminator": [
+        196,
+        48,
+        108,
+        21,
+        129,
+        181,
+        16,
+        75
+      ],
+      "accounts": [
+        {
+          "name": "arcium_program",
+          "address": "Arcj82pX7HxYKLR92qvgZUAd7vGS1k4hQvAFcPATFdEQ"
+        },
+        {
+          "name": "comp_def_account"
+        },
+        {
+          "name": "mxe_account"
+        },
+        {
+          "name": "computation_account"
+        },
+        {
+          "name": "cluster_account"
+        },
+        {
+          "name": "instructions_sysvar",
+          "address": "Sysvar1nstructions1111111111111111111111111"
+        },
+        {
+          "name": "game",
+          "writable": true
+        }
+      ],
+      "args": [
+        {
+          "name": "output",
+          "type": {
+            "defined": {
+              "name": "SignedComputationOutputs",
+              "generics": [
+                {
+                  "kind": "type",
+                  "type": {
+                    "defined": {
+                      "name": "EvaluateHandV2Output"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "init_evaluate_hand_v2_comp_def",
+      "discriminator": [
+        131,
+        224,
+        224,
+        239,
+        48,
+        7,
+        112,
+        45
+      ],
+      "accounts": [
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "mxe_account",
+          "writable": true
+        },
+        {
+          "name": "comp_def_account",
+          "writable": true
+        },
+        {
+          "name": "arcium_program",
+          "address": "Arcj82pX7HxYKLR92qvgZUAd7vGS1k4hQvAFcPATFdEQ"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "init_player_state",
       "discriminator": [
         85,
@@ -204,155 +470,6 @@
         }
       ],
       "args": []
-    },
-    {
-      "name": "devnet_bypass_entry_fee",
-      "discriminator": [
-        72,
-        103,
-        31,
-        95,
-        163,
-        190,
-        195,
-        92
-      ],
-      "accounts": [
-        {
-          "name": "host",
-          "signer": true
-        },
-        {
-          "name": "player"
-        },
-        {
-          "name": "game",
-          "writable": true
-        },
-        {
-          "name": "player_state",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  112,
-                  108,
-                  97,
-                  121,
-                  101,
-                  114,
-                  95,
-                  115,
-                  116,
-                  97,
-                  116,
-                  101
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "game"
-              },
-              {
-                "kind": "account",
-                "path": "player"
-              }
-            ]
-          }
-        }
-      ],
-      "args": []
-    },
-    {
-      "name": "devnet_bypass_shuffle_and_deal",
-      "discriminator": [
-        41,
-        37,
-        71,
-        229,
-        114,
-        40,
-        5,
-        203
-      ],
-      "accounts": [
-        {
-          "name": "host",
-          "signer": true
-        },
-        {
-          "name": "game",
-          "writable": true
-        }
-      ],
-      "args": []
-    },
-    {
-      "name": "devnet_sync_chips",
-      "discriminator": [
-        40,
-        207,
-        109,
-        145,
-        31,
-        62,
-        28,
-        252
-      ],
-      "accounts": [
-        {
-          "name": "host",
-          "signer": true
-        },
-        {
-          "name": "player"
-        },
-        {
-          "name": "game",
-          "writable": true
-        },
-        {
-          "name": "player_state",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  112,
-                  108,
-                  97,
-                  121,
-                  101,
-                  114,
-                  95,
-                  115,
-                  116,
-                  97,
-                  116,
-                  101
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "game"
-              },
-              {
-                "kind": "account",
-                "path": "player"
-              }
-            ]
-          }
-        }
-      ],
-      "args": [
-        {
-          "name": "amount",
-          "type": "u64"
-        }
-      ]
     },
     {
       "name": "init_prove_entry_fee_comp_def",
@@ -557,6 +674,112 @@
               ]
             }
           }
+        }
+      ]
+    },
+    {
+      "name": "queue_evaluate_hand",
+      "discriminator": [
+        188,
+        33,
+        194,
+        43,
+        198,
+        116,
+        82,
+        162
+      ],
+      "accounts": [
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "sign_pda_account",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  65,
+                  114,
+                  99,
+                  105,
+                  117,
+                  109,
+                  83,
+                  105,
+                  103,
+                  110,
+                  101,
+                  114,
+                  65,
+                  99,
+                  99,
+                  111,
+                  117,
+                  110,
+                  116
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "mxe_account"
+        },
+        {
+          "name": "mempool_account",
+          "writable": true
+        },
+        {
+          "name": "executing_pool",
+          "writable": true
+        },
+        {
+          "name": "computation_account",
+          "writable": true
+        },
+        {
+          "name": "comp_def_account"
+        },
+        {
+          "name": "cluster_account",
+          "writable": true
+        },
+        {
+          "name": "pool_account",
+          "writable": true,
+          "address": "G2sRWJvi3xoyh5k2gY49eG9L8YhAEWQPtNb1zb1GXTtC"
+        },
+        {
+          "name": "clock_account",
+          "writable": true,
+          "address": "7EbMUTLo5DjdzbN7s8BXeZwXzEwNQb1hScfRvWg8a6ot"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "arcium_program",
+          "address": "Arcj82pX7HxYKLR92qvgZUAd7vGS1k4hQvAFcPATFdEQ"
+        },
+        {
+          "name": "game",
+          "writable": true
+        }
+      ],
+      "args": [
+        {
+          "name": "computation_offset",
+          "type": "u64"
+        },
+        {
+          "name": "mxe_nonce",
+          "type": "u128"
         }
       ]
     },
@@ -801,6 +1024,60 @@
           "type": "u128"
         }
       ]
+    },
+    {
+      "name": "reset_hand",
+      "discriminator": [
+        171,
+        73,
+        220,
+        243,
+        63,
+        187,
+        111,
+        72
+      ],
+      "accounts": [
+        {
+          "name": "game",
+          "writable": true
+        },
+        {
+          "name": "host",
+          "signer": true,
+          "relations": [
+            "game"
+          ]
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "resolve_showdown",
+      "discriminator": [
+        154,
+        165,
+        96,
+        136,
+        226,
+        99,
+        136,
+        199
+      ],
+      "accounts": [
+        {
+          "name": "game",
+          "writable": true
+        },
+        {
+          "name": "host",
+          "signer": true,
+          "relations": [
+            "game"
+          ]
+        }
+      ],
+      "args": []
     },
     {
       "name": "showdown",
@@ -1420,6 +1697,32 @@
         "kind": "struct",
         "fields": [
           "u64"
+        ]
+      }
+    },
+    {
+      "name": "EvaluateHandV2Output",
+      "docs": [
+        "The output of the callback instruction. Provided as a struct with ordered fields",
+        "as anchor does not support tuples and tuple structs yet."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "field_0",
+            "type": {
+              "defined": {
+                "name": "MXEEncryptedStruct",
+                "generics": [
+                  {
+                    "kind": "const",
+                    "value": "1"
+                  }
+                ]
+              }
+            }
+          }
         ]
       }
     },
