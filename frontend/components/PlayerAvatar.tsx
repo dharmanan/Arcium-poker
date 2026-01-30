@@ -30,6 +30,25 @@ export const PlayerAvatar: React.FC<PlayerAvatarProps> = ({ player, positionStyl
 
   const cardPositionClass = getCardPositionClass();
 
+  const getChipStackPositionClass = () => {
+    switch (seatIndex) {
+      case 0:
+        return '-bottom-12 left-1/2 -translate-x-1/2';
+      case 1:
+      case 2:
+        return 'top-1/2 left-full ml-3 -translate-y-1/2';
+      case 3:
+        return 'top-full mt-2 left-1/2 -translate-x-1/2';
+      case 4:
+      case 5:
+        return 'top-1/2 right-full mr-3 -translate-y-1/2';
+      default:
+        return '-bottom-12 left-1/2 -translate-x-1/2';
+    }
+  };
+
+  const chipStackPositionClass = getChipStackPositionClass();
+
   // Avatar Border Color Logic
   let borderColor = 'border-slate-700 shadow-xl';
   if (isWinner) borderColor = 'border-amber-400 shadow-[0_0_30px_rgba(251,191,36,0.6)]';
@@ -230,7 +249,7 @@ export const PlayerAvatar: React.FC<PlayerAvatarProps> = ({ player, positionStyl
       
       {/* Current Bet Display */}
       {player.currentBet > 0 && (
-          <div className="absolute -bottom-12">
+          <div className={`absolute ${chipStackPositionClass}`}>
             <ChipStack amount={player.currentBet} />
           </div>
       )}

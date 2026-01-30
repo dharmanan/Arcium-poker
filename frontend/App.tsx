@@ -80,6 +80,7 @@ export default function App() {
     const [handStarted, setHandStarted] = useState(false);
     const [hostPublicKeyInput, setHostPublicKeyInput] = useState('');
     const [lastWinPot, setLastWinPot] = useState(0); // Track pot before it resets
+    const [menuOpen, setMenuOpen] = useState(false);
     const wallet = useWallet();
     const anchorWallet = useAnchorWallet();
     const { connection } = useConnection();
@@ -160,7 +161,6 @@ export default function App() {
 
     const updateEntryStatus = (message: string) => {
         setEntryStatus(message);
-        console.log('[Private Entry]', message);
     };
 
     const getStatusKey = (status: unknown) => {
@@ -208,6 +208,20 @@ export default function App() {
             }
         }
     }, [publicKey, hostPublicKeyInput, defaultHostKey]);
+
+    // Close menu when clicking outside
+    useEffect(() => {
+        const handleClickOutside = (event: MouseEvent) => {
+            if (menuOpen) {
+                const target = event.target as HTMLElement;
+                if (!target.closest('.menu-container')) {
+                    setMenuOpen(false);
+                }
+            }
+        };
+        document.addEventListener('mousedown', handleClickOutside);
+        return () => document.removeEventListener('mousedown', handleClickOutside);
+    }, [menuOpen]);
 
     useEffect(() => {
         if (!autoResumeLastGame) {
@@ -442,7 +456,6 @@ export default function App() {
         if (isNewHandStart && onChainGameId) {
             const newHandKey = `${onChainGameId}:newhand`;
             if (lastNewHandKeyRef.current !== newHandKey) {
-                console.log('[NewHand] Clearing fold tracking for new hand', { onChainGameId, isNewHandStart });
                 lastNewHandKeyRef.current = newHandKey;
                 autoSkipFoldedTurnRef.current = null;
                 autoActTurnRef.current = null;
@@ -454,12 +467,17 @@ export default function App() {
   // Track previous state for sound triggers
   const prevGameState = useRef<GameState>(gameState);
 
-    useEffect(() => {
+        useEffect(() => {
             if (!gameState.winners || gameState.winners.length === 0) return;
+            const prevPot = prevGameState.current?.pot ?? 0;
+            const potBeforeReset = gameState.pot > 0 ? gameState.pot : prevPot;
+            if (potBeforeReset > 0) {
+            setLastWinPot(potBeforeReset);
+            }
             setDisplayWinners(gameState.winners);
             const timeout = setTimeout(() => setDisplayWinners(null), 8000);
             return () => clearTimeout(timeout);
-    }, [gameState.winners]);
+        }, [gameState.winners, gameState.pot]);
 
   // --- Sound Effect Logic ---
   useEffect(() => {
@@ -517,7 +535,7 @@ export default function App() {
             const decision = getBotDecision(gameState);
             const newState = handlePlayerAction(gameState, currentPlayer.id, decision.action, decision.amount);
             setGameState(newState);
-        }, Math.random() * 1000 + 500); 
+        }, Math.random() * 2000 + 2500); 
         return () => clearTimeout(timer);
     }
     }, [gameState, myPlayerId, botsEnabled, handStarted]);
@@ -547,7 +565,6 @@ export default function App() {
         if (!onChainGamePda) return;
         const hostKey = resolveHostKey() ?? publicKey;
         if (!hostKey || !onChainGameId) {
-            console.warn('[Bot Worker] Missing hostKey or gameId', { hostKey: hostKey?.toBase58(), onChainGameId });
             return;
         }
         const key = `${hostKey.toBase58()}:${onChainGameId}`;
@@ -556,20 +573,15 @@ export default function App() {
             return;
         }
         lastBotTriggerRef.current = { key, at: Date.now() };
-        console.log('[Bot Worker] Triggering with', { host: hostKey.toBase58(), gameId: onChainGameId, url: resolvedBotWorkerUrl });
         void fetch(resolvedBotWorkerUrl, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ host: hostKey.toBase58(), gameId: onChainGameId })
         }).then((res) => {
             if (!res.ok) {
-                console.warn('[Bot Worker] Response not ok:', res.status);
                 setLobbyStatus(`Bot worker error: ${res.status}`);
-            } else {
-                console.log('[Bot Worker] Triggered successfully');
             }
         }).catch((error) => {
-            console.warn('[Bot Worker] trigger failed', error);
             setLobbyStatus('Bot worker unreachable. Check it is running on :8787');
         });
     }, [botsEnabled, resolvedBotWorkerUrl, onChainGameId, onChainGamePda, hostPublicKeyInput, publicKey]);
@@ -581,9 +593,7 @@ export default function App() {
     useEffect(() => {
         if (!waitingForPlayers || !onChainGame) return;
         const playerCount = onChainGame.players?.filter((p: any) => p && !p.equals?.(PublicKey.default) && p.toBase58?.() !== PublicKey.default.toBase58()).length ?? 0;
-        console.log('[WaitingForPlayers] Player count:', playerCount);
         if (playerCount >= 4) {
-            console.log('[WaitingForPlayers] 4 players joined! Starting game...');
             setWaitingForPlayers(false);
         }
     }, [waitingForPlayers, onChainGame]);
@@ -1282,22 +1292,13 @@ export default function App() {
     };
 
     // Debug: Log auto-skip conditions every time they change
-    useEffect(() => {
-        if (onChainGamePda && onChainGame) {
-            const statusKey = getStatusKey(onChainGame.status);
-            console.log('[AutoSkip Debug]', {
-                isMyOnChainTurn,
-                isMyFoldedOnChain,
-                hasFolded: onChainPlayer?.hasFolded,
-                has_folded: (onChainPlayer as any)?.has_folded,
-                onChainPlayerExists: !!onChainPlayer,
-                betInFlight,
-                statusKey,
-                currentPlayerIndex: onChainGame.currentPlayerIndex,
-                myOnChainIndex,
-            });
-        }
-    }, [onChainGamePda, onChainGame, isMyOnChainTurn, isMyFoldedOnChain, onChainPlayer, betInFlight, myOnChainIndex]);
+    // AutoSkip Debug disabled - too verbose
+    // useEffect(() => {
+    //     if (onChainGamePda && onChainGame) {
+    //         const statusKey = getStatusKey(onChainGame.status);
+    //         // Debug info removed
+    //     }
+    // }, [onChainGamePda, onChainGame, isMyOnChainTurn, isMyFoldedOnChain, onChainPlayer, betInFlight, myOnChainIndex]);
 
     // Auto-skip for folded player - DISABLED to prevent wallet popup
     // Bot worker will handle skipping folded player turns using host keypair
@@ -1505,8 +1506,27 @@ export default function App() {
           stage: gameState.stage,
           winners: gameState.winners
       });
+      setDisplayWinners(null);
+      setLastWinPot(0);
       setHandStarted(true);
       setGameState(prev => startNewHand(prev));
+  };
+
+  const handleStartLocalDemo = () => {
+      setBotsEnabled(true);
+      setWaitingForPlayers(false);
+      setOnChainGamePda(null);
+      setOnChainPlayerPda(null);
+      setOnChainGame(null);
+      setOnChainPlayer(null);
+      setEntryQueued(false);
+      setEntryPaymentDone(false);
+      setPlayersSeated(true);
+      setSeatedPlayers(4);
+      setHandStarted(true);
+      setInGame(true);
+      setGameState(() => startNewHand(initializeLobby()));
+      setLobbyStatus('Local demo mode started. Your seat is player-1.');
   };
 
   const handleNextHandOnChain = async () => {
@@ -2182,6 +2202,9 @@ export default function App() {
                         .map((winnerId) => gameState.players.find((p) => p.id === winnerId)?.name ?? winnerId)
                         .filter(Boolean)
                 : [];
+        const winnerHandDescription = winnersToShow && winnersToShow.length > 0
+            ? gameState.players.find((p) => p.id === winnersToShow[0])?.handDescription
+            : undefined;
 
     if (!inGame) {
         return (
@@ -2254,10 +2277,16 @@ export default function App() {
                     <div className="mb-4 text-[10px] text-white/60 space-y-1">
                         <div>Program: {programId ?? 'missing'}</div>
                         <div>Cluster offset: {clusterOffset}</div>
-                        <div>RPC: {rpcUrl ?? 'default devnet'}</div>
+                        <div>RPC: {rpcUrl ? new URL(rpcUrl).hostname : 'default devnet'}</div>
                     </div>
                     <div className="flex flex-col gap-3">
                         <WalletMultiButton className="!bg-neon-blue/20 !text-neon-blue !border !border-neon-blue/40 hover:!bg-neon-blue/30 !rounded-full !px-4 !py-2" />
+                        <button
+                            onClick={handleStartLocalDemo}
+                            className="rounded-full bg-emerald-500/20 text-emerald-100 border border-emerald-400/40 hover:bg-emerald-500/30 px-4 py-2 text-[10px] font-bold tracking-widest uppercase"
+                        >
+                            Enter Local Demo
+                        </button>
                         <div className="flex flex-col gap-2 text-xs text-white/70">
                             <div>Chip balance: {chipBalance}</div>
                             <div className="grid grid-cols-2 gap-2">
@@ -2371,14 +2400,14 @@ export default function App() {
     }
 
     return (
-    <div className={`min-h-screen bg-bg-main text-white overflow-hidden font-sans selection:bg-neon-blue selection:text-black transition-colors duration-500 ${theme === 'synthwave' ? 'theme-synthwave' : ''}`}>
+        <div className={`min-h-screen bg-bg-main text-white overflow-hidden font-sans selection:bg-neon-blue selection:text-black transition-colors duration-500 ${theme === 'synthwave' ? 'theme-synthwave' : ''}`}>
       
-      {/* Dynamic Backgrounds */}
-      <div className="fixed inset-0 -z-10 overflow-hidden transition-all duration-700">
-         {theme === 'midnight' ? (
-             <>
-                 {/* Midnight: Casino Carpet & Warm Ambience */}
-                 <div className="absolute inset-0 opacity-40 bg-[radial-gradient(circle_at_center,#451a1a_10%,transparent_11%),radial-gradient(circle_at_center,#451a1a_10%,transparent_11%)] bg-[size:60px_60px] bg-[position:0_0,30px_30px]" />
+            {/* Dynamic Backgrounds */}
+            <div className="fixed inset-0 -z-10 overflow-hidden transition-all duration-700">
+                {theme === 'midnight' ? (
+                    <>
+                        {/* Midnight: Casino Carpet & Warm Ambience */}
+                        <div className="absolute inset-0 opacity-40 bg-[radial-gradient(circle_at_center,#451a1a_10%,transparent_11%),radial-gradient(circle_at_center,#451a1a_10%,transparent_11%)] bg-[size:60px_60px] bg-[position:0_0,30px_30px]" />
                  <div className="absolute inset-0 bg-gradient-to-b from-black/80 via-[#2a1005]/50 to-black/80" />
                  
                  {/* Ambient Lights */}
@@ -2405,10 +2434,87 @@ export default function App() {
 
       {/* Header */}
       <header className="fixed top-0 left-0 right-0 p-4 z-50 flex justify-between items-center pointer-events-none">
-          <div className="flex items-center gap-4 pointer-events-auto">
-              <button className="p-2 rounded-full bg-black/40 hover:bg-black/60 border border-white/10 text-white/80 transition-colors backdrop-blur-md shadow-lg">
+          <div className="flex items-center gap-4 pointer-events-auto relative menu-container">
+              <button 
+                  onClick={() => setMenuOpen(!menuOpen)}
+                  className="p-2 rounded-full bg-black/40 hover:bg-black/60 border border-white/10 text-white/80 transition-colors backdrop-blur-md shadow-lg"
+              >
                   <Menu size={24} />
               </button>
+
+              {/* Dropdown Menu */}
+              {menuOpen && (
+                  <div className="absolute top-14 left-0 w-64 bg-black/90 backdrop-blur-xl border border-white/20 rounded-xl shadow-2xl overflow-hidden">
+                      <div className="p-3 space-y-2">
+                          {/* Get Chips */}
+                          <button
+                              onClick={async () => {
+                                  setMenuOpen(false);
+                                  await handleMintChips();
+                              }}
+                              className="w-full px-4 py-2 rounded-lg bg-neon-blue/20 text-neon-blue border border-neon-blue/40 hover:bg-neon-blue/30 text-sm font-bold transition-all"
+                          >
+                              Get Chips (0.1 SOL)
+                          </button>
+
+                          {/* Refresh Chips */}
+                          <button
+                              onClick={async () => {
+                                  setMenuOpen(false);
+                                  await handleRefreshChips();
+                              }}
+                              className="w-full px-4 py-2 rounded-lg bg-purple-500/20 text-purple-300 border border-purple-400/40 hover:bg-purple-500/30 text-sm font-bold transition-all"
+                          >
+                              Refresh Chips
+                          </button>
+
+                          {/* Create Game */}
+                          <button
+                              onClick={async () => {
+                                  setMenuOpen(false);
+                                  await handleCreateGameOnChain();
+                              }}
+                              className="w-full px-4 py-2 rounded-lg bg-emerald-500/20 text-emerald-200 border border-emerald-400/40 hover:bg-emerald-500/30 text-sm font-bold transition-all"
+                          >
+                              Create Game
+                          </button>
+
+                          {/* Private Entry */}
+                          <button
+                              onClick={async () => {
+                                  setMenuOpen(false);
+                                  await handlePrivateEntry();
+                              }}
+                              className="w-full px-4 py-2 rounded-lg bg-neon-pink/20 text-neon-pink border border-neon-pink/40 hover:bg-neon-pink/30 text-sm font-bold transition-all"
+                          >
+                              Private Entry (1 Chip)
+                          </button>
+
+                          {/* Join Game */}
+                          <button
+                              onClick={async () => {
+                                  setMenuOpen(false);
+                                  await handleJoinGameOnChain();
+                              }}
+                              className="w-full px-4 py-2 rounded-lg bg-amber-500/20 text-amber-200 border border-amber-400/40 hover:bg-amber-500/30 text-sm font-bold transition-all"
+                          >
+                              Join Game
+                          </button>
+
+                          {/* Refresh */}
+                          <button
+                              onClick={async () => {
+                                  setMenuOpen(false);
+                                  await refreshOnChainState();
+                              }}
+                              className="w-full px-4 py-2 rounded-lg bg-slate-600/20 text-slate-300 border border-slate-400/40 hover:bg-slate-600/30 text-sm font-bold transition-all"
+                          >
+                              Refresh
+                          </button>
+                      </div>
+                  </div>
+              )}
+
               <div className="flex flex-col drop-shadow-md">
                   <span className="text-[10px] text-white/60 font-display tracking-widest uppercase">Stage</span>
                   <span className="text-neon-blue font-display font-bold text-lg leading-tight">{gameState.stage}</span>
@@ -2514,7 +2620,7 @@ export default function App() {
                     {rpcUrl && (
                         <>
                             <span className="mx-2">•</span>
-                            <span className="truncate">{rpcUrl.replace('https://', '')}</span>
+                            <span className="truncate">{new URL(rpcUrl).hostname}</span>
                         </>
                     )}
                 </div>
@@ -2554,42 +2660,6 @@ export default function App() {
                             className="w-32 rounded bg-black/40 border border-white/10 px-2 py-1 text-white/90"
                         />
                     </label>
-                    <button
-                        onClick={() => void handlePrivateEntry()}
-                        className="px-3 py-1 rounded-full text-[10px] font-bold tracking-widest uppercase bg-purple-500/20 text-purple-200 border border-purple-400/40 hover:bg-purple-500/30"
-                    >
-                        Private Entry
-                    </button>
-                    <button
-                        onClick={() => void handleMintChips()}
-                        className="px-3 py-1 rounded-full text-[10px] font-bold tracking-widest uppercase bg-amber-500/20 text-amber-100 border border-amber-400/40 hover:bg-amber-500/30"
-                    >
-                        Get Chips
-                    </button>
-                    <button
-                        onClick={() => void handleRefreshChips()}
-                        className="px-3 py-1 rounded-full text-[10px] font-bold tracking-widest uppercase bg-amber-500/10 text-amber-200 border border-amber-400/30 hover:bg-amber-500/20"
-                    >
-                        Refresh Chips
-                    </button>
-                    <button
-                        onClick={handleCreateGameOnChain}
-                        className="px-3 py-1 rounded-full text-[10px] font-bold tracking-widest uppercase bg-neon-blue/20 text-neon-blue border border-neon-blue/40 hover:bg-neon-blue/30"
-                    >
-                        Create Game
-                    </button>
-                    <button
-                        onClick={handleJoinGameOnChain}
-                        className="px-3 py-1 rounded-full text-[10px] font-bold tracking-widest uppercase bg-emerald-500/20 text-emerald-200 border border-emerald-400/40 hover:bg-emerald-500/30"
-                    >
-                        Join Game
-                    </button>
-                    <button
-                        onClick={() => void refreshOnChainState()}
-                        className="px-3 py-1 rounded-full text-[10px] font-bold tracking-widest uppercase bg-slate-500/20 text-slate-200 border border-slate-300/30 hover:bg-slate-500/30"
-                    >
-                        Refresh
-                    </button>
                 </div>
                 <div className="pointer-events-auto mt-2 text-[10px] text-amber-200/80">
                     {privacyRule}
@@ -2698,9 +2768,9 @@ export default function App() {
                                         <input
                                             type="number"
                                             min={2}
-                                            max={6}
+                                            max={4}
                                             value={seatedPlayers}
-                                            onChange={(event) => setSeatedPlayers(Math.max(2, Math.min(6, Number(event.target.value) || 2)))}
+                                            onChange={(event) => setSeatedPlayers(Math.max(2, Math.min(4, Number(event.target.value) || 2)))}
                                             className="w-16 rounded bg-black/40 border border-white/10 px-2 py-1 text-white/90"
                                         />
                                     </label>
@@ -2711,11 +2781,17 @@ export default function App() {
                                         Seat Players
                                     </button>
                                     <button
-                                        onClick={() => void handleStartHandMpc()}
-                                        className={`bg-gradient-to-b from-neon-blue to-blue-600 hover:from-cyan-300 hover:to-blue-500 text-black font-display font-bold text-lg px-8 py-3 rounded-full shadow-[0_0_40px_rgba(0,240,255,0.5)] border border-white/20 transition-all ${playersSeated && !mxeNotReady ? '' : 'opacity-60 cursor-not-allowed'}`}
-                                        disabled={!playersSeated || mxeNotReady}
+                                        onClick={() => {
+                                            if (onChainGamePda) {
+                                                void handleStartHandMpc();
+                                            } else {
+                                                handleStartLocalDemo();
+                                            }
+                                        }}
+                                        className={`bg-gradient-to-b from-neon-blue to-blue-600 hover:from-cyan-300 hover:to-blue-500 text-black font-display font-bold text-lg px-8 py-3 rounded-full shadow-[0_0_40px_rgba(0,240,255,0.5)] border border-white/20 transition-all ${playersSeated && !(onChainGamePda && mxeNotReady) ? '' : 'opacity-60 cursor-not-allowed'}`}
+                                        disabled={!playersSeated || (onChainGamePda && mxeNotReady)}
                                     >
-                                        Start Hand
+                                        {onChainGamePda ? 'Start Hand' : 'Start Local Demo'}
                                     </button>
                                     {lobbyStatus && (
                                         <div className="text-[10px] text-amber-200/80">{lobbyStatus}</div>
@@ -2734,13 +2810,16 @@ export default function App() {
                  )}
          
          {/* Showdown Result Overlay */}
-         {winnersToShow && winnersToShow.length > 0 && (
-            <div className="absolute inset-0 z-50 flex items-center justify-center pointer-events-none">
+            {winnersToShow && winnersToShow.length > 0 && (
+                <div className="fixed top-24 right-[18%] z-50 flex items-start justify-end pointer-events-none">
                 <div className="pointer-events-auto text-center animate-in fade-in zoom-in duration-300 space-y-4">
                     <div className="bg-black/80 rounded-xl p-6 border-2 border-neon-blue/50 shadow-[0_0_30px_rgba(0,240,255,0.3)]">
                         <h2 className="text-2xl font-display text-neon-blue mb-2">🏆 WINNER 🏆</h2>
                         <p className="text-white text-xl font-bold">{winnerNamesToShow.join(', ')}</p>
                         <p className="text-green-400 text-lg">Won {lastWinPot > 0 ? lastWinPot : gameState.pot} chips!</p>
+                        {winnerHandDescription && (
+                            <p className="text-white/80 text-sm mt-1">Hand: {winnerHandDescription}</p>
+                        )}
                     </div>
                     <div className="flex gap-4 justify-center">
                         <button 
