@@ -43,7 +43,7 @@ These devnet transactions show MPC enqueue instructions in program logs (e.g., `
 ## Screenshots
 
 <div align="center">
-  <img src="GameSS/first.png" alt="Lobby Screen" width="700"/>
+   <img src="GameSS/ofchain.png" alt="Lobby Screen" width="700"/>
   <p><i>Initial lobby screen</i></p>
   
   <img src="GameSS/join.png" alt="Players Joining" width="700"/>
