@@ -18,6 +18,8 @@ build
 encrypted-ixs/src/main.rs
 artifacts/
 .env
+.env.local
+.env.*.local
 .keys/
 bot.env
 deleted/

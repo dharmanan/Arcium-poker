@@ -2,6 +2,7 @@
   "name": "arcium-poker",
   "license": "ISC",
   "scripts": {
+    "start": "npm run bot:worker",
     "bot:worker": "ts-node scripts/bot-worker.ts",
     "lint:fix": "prettier */*.js \"*/**/*{.js,.ts}\" -w",
     "lint": "prettier */*.js \"*/**/*{.js,.ts}\" --check"
