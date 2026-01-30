@@ -1,6 +1,8 @@
 # Arcium Poker (Crypto Bluff)
 
-Privacy-first poker on Solana using Arcium MPC. Sensitive steps (shuffle, deal, hand evaluation) are intended to run through confidential MPC. A **demo fallback** keeps the game playable if devnet MPC callbacks are delayed.
+Privacy-first poker on Solana using Arcium’s privacy (MPC). Sensitive steps (shuffle, deal, hand evaluation) are intended to run through confidential MPC. A **demo fallback** keeps the game playable if devnet MPC callbacks are delayed.
+
+This is an MVP prototype built for the Solana Hackathon, focused on demonstrating privacy-first gameplay and rapid iteration. It is not a final production release.
 
 ## The Problem
 
