@@ -1,219 +1,171 @@
-# Arcium Poker / Bluff
+# Arcium Poker (Crypto Bluff)
 
-Privacy-first poker game built on Solana using Arcium's Multi-Party Computation (MPC) framework. All sensitive game data (cards, shuffling, hand evaluation) is processed through confidential computations.
+Privacy-first poker on Solana using Arcium MPC. Sensitive steps (shuffle, deal, hand evaluation) are intended to run through confidential MPC. A **demo fallback** keeps the game playable if devnet MPC callbacks are delayed.
 
-## Communication Rule
-- We always converse in Turkish.
-- The application and all content (code, docs, UI copy) are in English.
+## The Problem
 
-## Structure
-- `programs/crypto-bluff`: Anchor on-chain program with Arcium MPC integration
-- `encrypted-ixs`: Arcium confidential instructions (circuits)
-- `frontend`: React-based poker table UI
-- `tests`: Anchor/Arcium tests
-- `scripts`: Deployment and initialization scripts
-- `build`: Compiled Arcium circuits (.arcis files)
+Online poker has a trust problem. Players have to trust the house to shuffle fairly, deal cards honestly, and evaluate hands correctly. Even "provably fair" systems still require trusting a central authority at some point.
 
-## Demo Modes (Important)
+## Our Solution
 
-- **Devnet (Fallback Mode)**: MPC queue transactions are submitted, but Arcium devnet executor may not submit callbacks. The UI continues using a demo fallback to keep the game flowing.
-- **Localnet/MXE (Full MPC)**: Run the MXE executor locally to receive real MPC callbacks and complete showdown with actual results.
+We use Arcium's Multi-Party Computation to handle the sensitive parts of the game in a way that nobody (not even us) can see or manipulate. The deck shuffle, card dealing, and hand evaluation happen through encrypted computations. The blockchain only stores encrypted data; the actual game logic runs securely off-chain through MPC.
 
-## Quick Start
-```bash
-# Install dependencies
-yarn install
+## What We Built
 
-# Build the program and circuits
-arcium build
+- **Confidential Card Shuffling**: Deck shuffle is queued through MPC and encrypted on-chain (localnet only; devnet uses fallback)
+- **Private Card Dealing**: Player cards are encrypted with client keys and decrypted locally
+- **Secure Hand Evaluation**: Winner determination queued through MPC (localnet only; devnet uses fallback)
+- **Demo Fallback**: Deterministic flow keeps the game playable when MPC callbacks are unavailable
+- **Bot Workers**: Optional automated players for testing and demos
 
-# Run tests (localnet)
-arcium test
-```
+On devnet, MPC transactions are queued but callbacks may not arrive due to executor availability. The fallback ensures the game remains demoable. For full MPC with real callbacks, run localnet (see below).
 
-## Devnet Deployment
+## Screenshots
 
-### Current Deployment
+<div align="center">
+  <img src="GameSS/first.png" alt="Lobby Screen" width="700"/>
+  <p><i>Initial lobby screen</i></p>
+  
+  <img src="GameSS/join.png" alt="Players Joining" width="700"/>
+  <p><i>Players joining the table</i></p>
+  
+  <img src="GameSS/game.png" alt="Game in Progress" width="700"/>
+  <p><i>Poker game in progress</i></p>
+</div>
+
+## Project Structure (current)
+- [programs/crypto-bluff](programs/crypto-bluff) - Anchor on-chain program with MPC integration
+- [encrypted-ixs](encrypted-ixs) - Arcium confidential instruction sources
+- [frontend](frontend) - React + Vite UI (game table + wallet integration)
+- [scripts/bot-worker.ts](scripts/bot-worker.ts) - Optional bot runner for automated seats
+- [artifacts](artifacts) - Localnet/MXE artifacts and configs
+
+## Current Devnet Deployment
 - **Program ID:** `3JPRmpPsWuCAb6KiudBaPG2o5t7duJ55gobsEgK1WDZa`
-- **Cluster Offset:** `456` (Arcium v0.6.3)
-- **Explorer:** https://explorer.solana.com/address/3JPRmpPsWuCAb6KiudBaPG2o5t7duJ55gobsEgK1WDZa?cluster=devnet
+- **Cluster Offset:** `456`
+- **RPC (default):** `https://api.devnet.solana.com`
 
-### Deploy Command
-```bash
-arcium deploy \
-  --cluster-offset 456 \
-  --recovery-set-size 4 \
-  --keypair-path .keys/devnet.json \
-  -u d
+## Chip Token (Demo Chips)
+The UI creates a **demo chip token** on the current network the first time a wallet buys chips.
+
+- By default, the mint is **per-wallet** and stored in local storage.
+- For a **fixed, shared chip mint**, set `VITE_CHIP_MINT` in your local frontend env file.
+
+Current shared devnet mint (demo):
+```
+Ew7gouQS6xNTtmoTVBvcNyHSW44g3KFR8dPdNZh8iT3W
 ```
 
-### Available Cluster Offsets (Devnet)
-| Offset | Version | Status |
-|--------|---------|--------|
-| 123 | v0.5.4 | Available |
-| 456 | v0.6.3 | **Recommended** |
-
----
-
-## ⚠️ Important: Deployment Troubleshooting
-
-### The `--devnet` Flag Mistake
-
-**WRONG (Old/Deprecated):**
-```bash
-# DO NOT USE - This flag doesn't work as expected!
-arcium deploy --devnet
+Example:
+```
+VITE_CHIP_MINT=<YOUR_DEVNET_MINT_ADDRESS>
 ```
 
-**CORRECT:**
-```bash
-# Use --cluster-offset and --recovery-set-size explicitly
-arcium deploy \
-  --cluster-offset 456 \
-  --recovery-set-size 4 \
-  --keypair-path .keys/devnet.json \
-  -u d
-```
+## Quick Start (Recommended: Devnet Demo)
 
-### Recovery Node Requirement
+### Prerequisites
+- Node.js 18+
+- A Solana wallet extension (Phantom or Backpack)
 
-When deploying to devnet, you MUST specify `--recovery-set-size 4`. This is the number of nodes required for threshold cryptography key recovery. 
-
-If you see this error:
-```
-Error: Only 3 nodes outside the cluster were found for key recovery, but 4 were requested
-```
-
-It means:
-1. The cluster doesn't have enough recovery nodes available
-2. Try a different cluster offset (456 is recommended)
-3. Contact Arcium team if the issue persists
-
-### RPC Reliability
-
-The default Solana RPC can be unreliable. For better results, use a dedicated RPC provider:
-```bash
-arcium deploy \
-  --cluster-offset 456 \
-  --recovery-set-size 4 \
-  --keypair-path .keys/devnet.json \
-  --rpc-url https://devnet.helius-rpc.com/?api-key=YOUR_KEY
-```
-
-### Partial Deployment Recovery
-
-If deployment fails midway:
-- Program deployed but MXE init failed: Use `--skip-deploy`
-- MXE init succeeded but program failed: Use `--skip-init`
+### Install Dependencies
+From the repository root:
 
 ```bash
-# Skip program deployment, only init MXE
-arcium deploy --cluster-offset 456 --recovery-set-size 4 --keypair-path .keys/devnet.json -u d --skip-deploy
-
-# Skip MXE init, only deploy program
-arcium deploy --cluster-offset 456 --recovery-set-size 4 --keypair-path .keys/devnet.json -u d --skip-init
-```
-
-### 🚨 CRITICAL: MXE Keys Finalization
-
-After `arcium deploy`, MPC will NOT work until MXE keys are finalized!
-
-**Step 1: Check MXE key status**
-```bash
-arcium mxe-keys -u devnet <PROGRAM_ID>
-```
-
-Possible outputs:
-| Status | Meaning |
-|--------|---------|
-| `Pending confirmations: 0/2` | Keygen not started - run `requeue-mxe-keygen` |
-| `Pending confirmations: 1/2` | Waiting for cluster nodes |
-| `Pending confirmations: 2/2` | Ready to finalize! |
-| Shows x25519, ed25519, elgamal keys | ✅ Already finalized |
-
-**Step 2: If 0/2, queue the keygen**
-```bash
-arcium requeue-mxe-keygen \
-  -u devnet \
-  -o 456 \
-  -k .keys/devnet.json \
-  <PROGRAM_ID>
-```
-
-**Step 3: Wait and check until 2/2**
-```bash
-# Check every 30 seconds
-arcium mxe-keys -u devnet <PROGRAM_ID>
-```
-
-**Step 4: Finalize the keys (REQUIRED!)**
-```bash
-arcium finalize-mxe-keys \
-  -u devnet \
-  -o 456 \
-  -k .keys/devnet.json \
-  <PROGRAM_ID>
-```
-
-**Step 5: Verify keys are set**
-```bash
-arcium mxe-keys -u devnet <PROGRAM_ID>
-# Should show: x25519_pubkey, ed25519_verifying_key, elgamal_pubkey
-```
-
-> ⚠️ **Without finalization, all MPC operations will fail with `MxeKeysNotSet` error!**
-
----
-
-## Circuits (Confidential Instructions)
-
-| Circuit | Description | File Size |
-|---------|-------------|-----------|
-| `shuffle_and_deal_cards` | Secure card shuffling and dealing | 6.4 MB |
-| `evaluate_hand` | Poker hand strength evaluation | 85 KB |
-| `prove_entry_fee` | Entry fee verification | 85 KB |
-
-### Initialize Computation Definitions (After Deploy)
-```bash
-npx ts-node scripts/init-devnet.ts
-```
-
----
-
-## Frontend
-
-```bash
+npm install
 cd frontend
 npm install
-npm run dev
+cd ..
 ```
 
-Environment variables (`.env`):
+### Configure Environment
+Create a local env file in the frontend folder (this file is intentionally not committed).
+
+Example:
 ```
 VITE_SOLANA_RPC_URL=https://api.devnet.solana.com
 VITE_SOLANA_CLUSTER=devnet
 VITE_PROGRAM_ID=3JPRmpPsWuCAb6KiudBaPG2o5t7duJ55gobsEgK1WDZa
 VITE_ARCIUM_CLUSTER_OFFSET=456
+# Optional: fixed chip mint for all wallets
+VITE_CHIP_MINT=Ew7gouQS6xNTtmoTVBvcNyHSW44g3KFR8dPdNZh8iT3W
 ```
 
----
+### Run the UI
+```bash
+cd frontend
+npm run dev
+```
 
-## Hackathon Checklist
-See [docs/HACKATHON_CHECKLIST.md](docs/HACKATHON_CHECKLIST.md).
+This will start the dev server and print the local URL (typically `http://localhost:3000`).
 
-## Detailed Deployment Guide
-See [DEVNET_DEPLOYMENT.md](DEVNET_DEPLOYMENT.md) for full deployment information.
+### (Optional) Run Bots
+If you want automated players, start the bot worker from the repo root using the `bot:worker` script in [package.json](package.json).
+The bot worker listens on port `8787` for the UI trigger.
 
----
+## Devnet Demo Defaults
+The UI uses `devnet` by default. If MPC callbacks do not arrive in time, the fallback keeps the game progressing. This behavior is controlled via `VITE_MPC_MODE` (default: `devnet-fallback`).
+
+## Full MPC (Advanced: Localnet)
+For a complete MPC setup with real callbacks, you can run the full stack locally. This requires a local Solana validator and Arcium MXE nodes.
+
+### Prerequisites
+- Docker and Docker Compose
+- Solana CLI tools
+
+### Steps
+
+1. **Start a local Solana validator**
+   ```bash
+   solana-test-validator --reset
+   ```
+
+2. **Deploy the program to localnet**
+   ```bash
+   arcium deploy --cluster-offset 0
+   ```
+   This will deploy the program and initialize MXE on localnet.
+
+3. **Start the MXE nodes**
+   ```bash
+   docker compose -f artifacts/docker-compose-arx-env.yml up -d
+   ```
+
+4. **Configure the frontend for localnet**
+   Create or update your local frontend env file:
+   ```
+   VITE_SOLANA_RPC_URL=http://localhost:8899
+   VITE_SOLANA_CLUSTER=localnet
+   VITE_PROGRAM_ID=<YOUR_LOCALNET_PROGRAM_ID>
+   VITE_ARCIUM_CLUSTER_OFFSET=0
+   VITE_MPC_MODE=localnet
+   ```
+
+5. **Run the frontend**
+   ```bash
+   cd frontend
+   npm run dev
+   ```
+
+With this setup, all MPC callbacks will be processed by your local executor nodes. The game will use real encrypted card shuffling and hand evaluation instead of the fallback.
+
+## Troubleshooting
+- **403 from RPC**: your RPC endpoint is blocked or rate-limited. Switch `VITE_SOLANA_RPC_URL` in your local frontend env file to a public devnet RPC or your own provider.
+- **No chip balance**: the chip mint is network-specific. If the mint is missing, mint chips again using the UI.
 
 ## Key Files
+- [Anchor.toml](Anchor.toml) - Anchor configuration
+- [programs/crypto-bluff/src/lib.rs](programs/crypto-bluff/src/lib.rs) - On-chain program
+- [encrypted-ixs](encrypted-ixs) - MPC circuits
+- [frontend](frontend) - UI and configuration
 
-| File | Purpose |
-|------|---------|
-| `Anchor.toml` | Anchor framework configuration |
-| `Arcium.toml` | Arcium localnet configuration |
-| `.keys/devnet.json` | Deployment wallet keypair |
-| `programs/crypto-bluff/src/lib.rs` | Main program with `declare_id!` |
-| `encrypted-ixs/*.arcis` | Source circuits |
-| `build/*.arcis` | Compiled circuits |
-| `frontend/.env` | Frontend environment config |
+## Built With
+
+- **Solana** - Blockchain layer
+- **Anchor** - Solana program framework
+- **Arcium MPC** - Confidential computation
+- **React + Vite** - Frontend
+- **TypeScript** - Type safety throughout
+
+## License
+
+ISC

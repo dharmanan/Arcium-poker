@@ -5,6 +5,7 @@ import { initializeLobby, handlePlayerAction, getBotDecision, runItOutStep, star
 import { GameState, BetAction, Card, Rank, Suit } from './types';
 import { Volume2, Menu, Eye, EyeOff, RotateCcw, Sun, Moon, Wallet } from 'lucide-react';
 import { playSound } from './utils/soundEffects';
+import { evaluateHand } from './utils/pokerEvaluator';
 import { useAnchorWallet, useConnection, useWallet } from '@solana/wallet-adapter-react';
 import { WalletMultiButton } from '@solana/wallet-adapter-react-ui';
 import { LAMPORTS_PER_SOL, PublicKey, SystemProgram, Transaction } from '@solana/web3.js';
@@ -70,6 +71,7 @@ const communityCountFromStatus = (statusKey: string) => {
 
 export default function App() {
     const [gameState, setGameState] = useState<GameState>(initializeLobby());
+    const [displayWinners, setDisplayWinners] = useState<string[] | null>(null);
     const [showMyCards, setShowMyCards] = useState(true);
     const [theme, setTheme] = useState<Theme>('midnight');
     const [botsEnabled, setBotsEnabled] = useState(false);
@@ -427,6 +429,7 @@ export default function App() {
     const lastOnChainRef = useRef({ pot: 0, currentBet: 0, currentPlayerIndex: -1, status: '' });
     const lastChipSyncRef = useRef(0);
     const handStartChipsRef = useRef<Record<string, number>>({});
+    const lastWinningsTransferRef = useRef<string>('');
     const lastHandKeyRef = useRef<string | null>(null);
     const lastBotTriggerRef = useRef<{ key: string; at: number } | null>(null);
     const autoSkipFoldedTurnRef = useRef<{ key: string; at: number } | null>(null);
@@ -450,6 +453,13 @@ export default function App() {
 
   // Track previous state for sound triggers
   const prevGameState = useRef<GameState>(gameState);
+
+    useEffect(() => {
+            if (!gameState.winners || gameState.winners.length === 0) return;
+            setDisplayWinners(gameState.winners);
+            const timeout = setTimeout(() => setDisplayWinners(null), 8000);
+            return () => clearTimeout(timeout);
+    }, [gameState.winners]);
 
   // --- Sound Effect Logic ---
   useEffect(() => {
@@ -581,7 +591,7 @@ export default function App() {
     // Auto-refresh on-chain state when in game
     useEffect(() => {
         if (!inGame || !onChainGamePda) return;
-        const pollMs = botsEnabled || handStarted ? 1500 : 5000;
+        const pollMs = botsEnabled || handStarted ? 3000 : 5000;
         const interval = setInterval(() => {
             // Skip refresh if showing an error
             if (showingError) {
@@ -594,9 +604,21 @@ export default function App() {
 
     const formatError = (error: unknown) => {
         if (error instanceof Error) {
-            return error.message;
+            const errAny = error as any;
+            const anchorMsg = errAny?.error?.errorMessage || errAny?.error?.errorCode?.code;
+            const logs = Array.isArray(errAny?.logs) ? errAny.logs.join('\n') : '';
+            const extra = anchorMsg ? ` | ${anchorMsg}` : '';
+            const logHint = logs ? `\n${logs}` : '';
+            return `${error.message}${extra}${logHint}`;
         }
-        return 'Unknown error';
+        if (typeof error === 'string') {
+            return error;
+        }
+        try {
+            return JSON.stringify(error);
+        } catch {
+            return 'Unknown error';
+        }
     };
 
     const handleCreateGameOnChain = async () => {
@@ -945,7 +967,7 @@ export default function App() {
                     const currentIndex = Math.max(0, Math.min(gameAccount.currentPlayerIndex, gameState.players.length - 1));
                     const currentPlayerId = gameState.players[currentIndex]?.id ?? gameState.currentPlayerId;
 
-                    const handKey = `${gameAccount.gameId ?? onChainGameId}:${gameAccount.dealerIndex ?? gameAccount.dealer_index ?? 0}`;
+                    const handKey = `${gameAccount.gameId ?? onChainGameId}:${gameAccount.dealerIndex ?? 0}`;
                     if (
                         ['preflop', 'flop', 'turn', 'river'].includes(statusKeyLower)
                         && lastHandKeyRef.current !== handKey
@@ -1015,25 +1037,57 @@ export default function App() {
                             if (potBeforeReset > 0) {
                                 setLastWinPot(potBeforeReset);
                             }
-                            
-                            const startChips = handStartChipsRef.current;
-                            const deltas = updatedPlayers.map((player) =>
-                                (Number(player.chips ?? 0) - (startChips[player.id] ?? Number(player.chips ?? 0)))
-                            );
-                            const maxDelta = deltas.length ? Math.max(...deltas) : 0;
-                            if (maxDelta > 0) {
-                                const maxWinners = updatedPlayers
-                                    .filter((player, idx) => deltas[idx] === maxDelta && !player.isFolded)
-                                    .map((player) => player.id);
-                                if (maxWinners.length >= 1) {
-                                    winners = [maxWinners[0]];
+
+                            const compareEval = (a: ReturnType<typeof evaluateHand>, b: ReturnType<typeof evaluateHand>) => {
+                                if (a.score !== b.score) return a.score - b.score;
+                                const len = Math.max(a.tieBreakers.length, b.tieBreakers.length);
+                                for (let i = 0; i < len; i += 1) {
+                                    const av = a.tieBreakers[i] ?? 0;
+                                    const bv = b.tieBreakers[i] ?? 0;
+                                    if (av !== bv) return av - bv;
+                                }
+                                return 0;
+                            };
+
+                            const canEvaluate = revealedCommunity.length === 5
+                                && updatedPlayers.every((player) => player.isFolded || (player.cards && player.cards.length === 2));
+
+                            if (canEvaluate) {
+                                const evaluations = updatedPlayers
+                                    .filter((player) => !player.isFolded && player.cards && player.cards.length === 2)
+                                    .map((player) => ({
+                                        id: player.id,
+                                        eval: evaluateHand(player.cards as Card[], revealedCommunity)
+                                    }));
+                                if (evaluations.length > 0) {
+                                    let best = evaluations[0];
+                                    for (const candidate of evaluations.slice(1)) {
+                                        if (compareEval(candidate.eval, best.eval) > 0) {
+                                            best = candidate;
+                                        }
+                                    }
+                                    const top = evaluations.filter((candidate) => compareEval(candidate.eval, best.eval) === 0);
+                                    winners = top.map((candidate) => candidate.id);
+                                }
+                            } else {
+                                const startChips = handStartChipsRef.current;
+                                const deltas = updatedPlayers.map((player) =>
+                                    (Number(player.chips ?? 0) - (startChips[player.id] ?? Number(player.chips ?? 0)))
+                                );
+                                const maxDelta = deltas.length ? Math.max(...deltas) : 0;
+                                if (maxDelta > 0) {
+                                    const maxWinners = updatedPlayers
+                                        .filter((player, idx) => deltas[idx] === maxDelta && !player.isFolded)
+                                        .map((player) => player.id);
+                                    if (maxWinners.length >= 1) {
+                                        winners = [maxWinners[0]];
+                                    }
                                 }
                             }
+
                             if (!winners || winners.length === 0) {
                                 const nonFolded = updatedPlayers.filter((p) => !p.isFolded);
                                 if (nonFolded.length === 1) {
-                                    winners = [nonFolded[0].id];
-                                } else if (nonFolded.length > 1) {
                                     winners = [nonFolded[0].id];
                                 }
                             }
@@ -1350,6 +1404,52 @@ export default function App() {
     }, [onChainGame, gameState.winners]);
 
     useEffect(() => {
+        if (!onChainGame || !chipMint || !wallet?.publicKey) return;
+        const statusKey = getStatusKey(onChainGame.status).toLowerCase();
+        if (statusKey !== 'finished' || !gameState.winners || gameState.winners.length === 0) return;
+        const hostKey = onChainGame.host?.toString?.() ?? String((onChainGame as any).host ?? '');
+        if (!hostKey || wallet.publicKey.toBase58() !== hostKey) return;
+
+        const winnerId = gameState.winners[0];
+        const winnerIdx = gameState.players.findIndex((p) => p.id === winnerId);
+        const winnerPubkeyRaw = winnerIdx >= 0 ? onChainGame.players?.[winnerIdx] : null;
+        let winnerPubkey: PublicKey | null = null;
+        if (winnerPubkeyRaw) {
+            try {
+                winnerPubkey = typeof winnerPubkeyRaw === 'string'
+                    ? new PublicKey(winnerPubkeyRaw)
+                    : winnerPubkeyRaw;
+            } catch {
+                winnerPubkey = null;
+            }
+        }
+        const potAmount = lastWinPot > 0 ? lastWinPot : Number(onChainGame.pot ?? 0);
+        if (!winnerPubkey || potAmount <= 0) return;
+
+        const transferKey = `${onChainGameId}:${winnerPubkey.toBase58()}:${potAmount}`;
+        if (lastWinningsTransferRef.current === transferKey) return;
+        lastWinningsTransferRef.current = transferKey;
+
+        void (async () => {
+            try {
+                setOnChainStatus('Transferring winnings to winner...');
+                await transferWinnings({
+                    connection,
+                    wallet,
+                    mint: chipMint,
+                    winner: winnerPubkey,
+                    amount: potAmount
+                });
+                await refreshChipBalance(chipMint, wallet.publicKey);
+            } catch (err) {
+                console.warn('[AutoTransfer] Failed to transfer winnings:', err);
+            } finally {
+                setOnChainStatus('');
+            }
+        })();
+    }, [onChainGame, gameState.winners, chipMint, wallet, connection, lastWinPot, onChainGameId]);
+
+    useEffect(() => {
         if (!botsEnabled) return;
         if (!onChainGamePda || !onChainGame) return;
 
@@ -1452,7 +1552,7 @@ export default function App() {
           });
 
           // Save pot before resolve (it will be reset to 0)
-          const potBeforeResolve = Number(preGame.pot ?? 0);
+          const potBeforeResolve = Number(gameAccount.pot ?? 0);
           console.log('[DealNextHand] pot before resolve:', potBeforeResolve);
 
           if (statusKey === 'showdown') {
@@ -1476,7 +1576,17 @@ export default function App() {
                       if (winnerPlayer) {
                           // Find winner's public key from on-chain players
                           const winnerIdx = gameState.players.findIndex(p => p.id === winnerPlayer.id);
-                          const winnerPubkey = preGame.players?.[winnerIdx];
+                          const winnerPubkeyRaw = gameAccount.players?.[winnerIdx];
+                          let winnerPubkey: PublicKey | null = null;
+                          if (winnerPubkeyRaw) {
+                              try {
+                                  winnerPubkey = typeof winnerPubkeyRaw === 'string'
+                                      ? new PublicKey(winnerPubkeyRaw)
+                                      : winnerPubkeyRaw;
+                              } catch {
+                                  winnerPubkey = null;
+                              }
+                          }
                           if (winnerPubkey && !winnerPubkey.equals(PublicKey.default)) {
                               setOnChainStatus('Transferring winnings to winner...');
                               const winAmount = Math.floor(potBeforeResolve / gameState.winners.length);
@@ -1891,6 +2001,16 @@ export default function App() {
                 ensureClientKeypair();
             }
 
+            if (!Number.isFinite(clusterOffset) || clusterOffset <= 0) {
+                throw new Error('Invalid cluster offset. Check VITE_ARCIUM_CLUSTER_OFFSET');
+            }
+            if (!Number.isFinite(tableBuyIn) || tableBuyIn <= 0) {
+                throw new Error('Invalid buy-in amount');
+            }
+            if (!clientKeyRef.current || clientKeyRef.current.length !== 32) {
+                throw new Error('Client key missing or invalid');
+            }
+
             // Generate random nonce for client encryption
             const nonceBytes = crypto.getRandomValues(new Uint8Array(16));
             const clientNonce = BigInt('0x' + Array.from(nonceBytes).map(b => b.toString(16).padStart(2, '0')).join(''));
@@ -1972,7 +2092,20 @@ export default function App() {
         }
     };
 
+    const clearStoredMint = (walletKey: PublicKey) => {
+        const storageKey = `chipMint_${walletKey.toBase58()}`;
+        window.localStorage.removeItem(storageKey);
+        setChipMint(null);
+        setChipBalance('0');
+    };
+
     const refreshChipBalance = async (mint: PublicKey, owner: PublicKey) => {
+        const mintInfo = await connection.getAccountInfo(mint);
+        if (!mintInfo) {
+            clearStoredMint(owner);
+            setChipStatus('Chip mint not found on this network. Buy chips again.');
+            return;
+        }
         const balance = await fetchChipBalance({ connection, mint, owner });
         setChipBalance(balance);
     };
@@ -2042,6 +2175,13 @@ export default function App() {
   const toggleTheme = () => {
     setTheme(prev => prev === 'midnight' ? 'synthwave' : 'midnight');
   };
+
+        const winnersToShow = displayWinners ?? gameState.winners;
+        const winnerNamesToShow = winnersToShow
+                ? winnersToShow
+                        .map((winnerId) => gameState.players.find((p) => p.id === winnerId)?.name ?? winnerId)
+                        .filter(Boolean)
+                : [];
 
     if (!inGame) {
         return (
@@ -2594,12 +2734,12 @@ export default function App() {
                  )}
          
          {/* Showdown Result Overlay */}
-         {gameState.winners && (
+         {winnersToShow && winnersToShow.length > 0 && (
             <div className="absolute inset-0 z-50 flex items-center justify-center pointer-events-none">
                 <div className="pointer-events-auto text-center animate-in fade-in zoom-in duration-300 space-y-4">
                     <div className="bg-black/80 rounded-xl p-6 border-2 border-neon-blue/50 shadow-[0_0_30px_rgba(0,240,255,0.3)]">
                         <h2 className="text-2xl font-display text-neon-blue mb-2">🏆 WINNER 🏆</h2>
-                        <p className="text-white text-xl font-bold">{gameState.winners.map(w => w.name).join(', ')}</p>
+                        <p className="text-white text-xl font-bold">{winnerNamesToShow.join(', ')}</p>
                         <p className="text-green-400 text-lg">Won {lastWinPot > 0 ? lastWinPot : gameState.pot} chips!</p>
                     </div>
                     <div className="flex gap-4 justify-center">

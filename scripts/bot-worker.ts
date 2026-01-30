@@ -150,10 +150,24 @@ const buildProvider = (connection: Connection, keypair: Keypair) => {
   return new AnchorProvider(connection, wallet, { commitment: "confirmed" });
 };
 
-const ensurePlayerState = async (program: Program, provider: AnchorProvider, programId: PublicKey, gamePda: PublicKey, bot: Keypair) => {
+const ensurePlayerState = async (
+  program: Program,
+  provider: AnchorProvider,
+  programId: PublicKey,
+  gamePda: PublicKey,
+  bot: Keypair
+) => {
   const playerStatePda = derivePlayerStatePda(programId, gamePda, bot.publicKey);
   const account = await provider.connection.getAccountInfo(playerStatePda);
-  if (!account) {
+  let needsInit = !account;
+  if (account?.data) {
+    try {
+      (program as any).coder.accounts.decode("PlayerState", account.data);
+    } catch {
+      needsInit = true;
+    }
+  }
+  if (needsInit) {
     await (program.methods as any)
       .initPlayerState()
       .accounts({
@@ -277,13 +291,41 @@ const queueEvaluateHand = async (
 const waitForEntryPaid = async (program: Program, playerStatePda: PublicKey) => {
   const start = Date.now();
   while (Date.now() - start < 120000) {
-    const account = await (program as any).account.playerState.fetch(playerStatePda);
-    if (account.entryPaid ?? account.entry_paid) {
-      return true;
+    try {
+      const account = await (program as any).account.playerState.fetch(playerStatePda);
+      if (account.entryPaid ?? account.entry_paid) {
+        return true;
+      }
+    } catch (error) {
+      const message = String(error);
+      if (!message.includes("Account does not exist")) {
+        console.error("[BOT] waitForEntryPaid fetch failed", error);
+      }
     }
     await sleep(3000);
   }
   return false;
+};
+
+const fetchPlayerStateSafe = async (
+  program: Program,
+  playerStatePda: PublicKey,
+  maxRetries = 5
+) => {
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < maxRetries; attempt++) {
+    try {
+      return await (program as any).account.playerState.fetch(playerStatePda);
+    } catch (error) {
+      lastError = error;
+      const message = String(error);
+      if (!message.includes("Account does not exist") && !message.includes("has no data")) {
+        throw error;
+      }
+      await sleep(1000 + attempt * 1000);
+    }
+  }
+  throw lastError;
 };
 
 const devnetBypassShuffleAndDeal = async (
@@ -710,7 +752,7 @@ const main = async () => {
     for (const bot of providers) {
       const program = getProgram(idl, programId, bot.provider);
       const playerStatePda = await ensurePlayerState(program, bot.provider, programId, gamePda, bot.keypair);
-      const playerState = await (program as any).account.playerState.fetch(playerStatePda);
+      const playerState = await fetchPlayerStateSafe(program, playerStatePda);
       if (!(playerState.entryPaid ?? playerState.entry_paid)) {
         if (bypassEnabled && hostKeypair && hostKeypair.publicKey.toBase58() === targetHost.toBase58()) {
           console.log(`[${bot.label}] devnet bypass entry fee`);
@@ -726,8 +768,30 @@ const main = async () => {
               .signers([bot.keypair, hostKeypair])
               .rpc();
             console.log(`[${bot.label}] entry fee bypassed`);
+            await waitForEntryPaid(program, playerStatePda);
           } catch (error) {
             console.error(`[${bot.label}] bypass failed`, error);
+            console.log(`[${bot.label}] retrying initPlayerState and bypass...`);
+            const refreshedPlayerState = await ensurePlayerState(program, bot.provider, programId, gamePda, bot.keypair);
+            try {
+              await (program.methods as any)
+                .devnetBypassEntryFee()
+                .accounts({
+                  host: hostKeypair.publicKey,
+                  player: bot.keypair.publicKey,
+                  game: gamePda,
+                  playerState: refreshedPlayerState,
+                })
+                .signers([bot.keypair, hostKeypair])
+                .rpc();
+              console.log(`[${bot.label}] entry fee bypassed (retry)`);
+              await waitForEntryPaid(program, refreshedPlayerState);
+            } catch (retryError) {
+              console.error(`[${bot.label}] bypass retry failed`, retryError);
+              console.log(`[${bot.label}] falling back to prove entry fee`);
+              await queueProveEntryFee(program, bot.provider, programId, refreshedPlayerState, clusterOffset);
+              await waitForEntryPaid(program, refreshedPlayerState);
+            }
           }
         } else {
           console.log(`[${bot.label}] queue prove entry fee`);
@@ -735,7 +799,18 @@ const main = async () => {
           await waitForEntryPaid(program, playerStatePda);
         }
       }
-      await joinGameIfNeeded(program, bot.provider, gamePda, playerStatePda, buyInLamports, programId, idl);
+      try {
+        await joinGameIfNeeded(program, bot.provider, gamePda, playerStatePda, buyInLamports, programId, idl);
+      } catch (joinError) {
+        const errMsg = String(joinError);
+        if (errMsg.includes("EntryFeeNotPaid")) {
+          console.log(`[${bot.label}] joinGame failed: entry not paid. Waiting and retrying...`);
+          await waitForEntryPaid(program, playerStatePda);
+          await joinGameIfNeeded(program, bot.provider, gamePda, playerStatePda, buyInLamports, programId, idl);
+        } else {
+          throw joinError;
+        }
+      }
       if (stopRequested()) return;
     }
 
@@ -775,6 +850,8 @@ const main = async () => {
         const currentPlayerIndex = Number(gameAccount.currentPlayerIndex ?? gameAccount.current_player_index ?? 0);
         const status = normalizeStatus(gameAccount.status);
         const currentPlayer = players[currentPlayerIndex];
+        const turnKey = `${status}:${currentPlayerIndex}:${gameAccount.currentBet?.toString?.() ?? gameAccount.current_bet?.toString?.() ?? "0"}`;
+        const cacheKey = bot.keypair.publicKey.toBase58();
         console.log(`[BOT] ${bot.keypair.publicKey.toBase58().slice(0,8)} status=${status} currentIdx=${currentPlayerIndex} currentPlayer=${currentPlayer?.toBase58()?.slice(0,8) ?? 'none'}`);
 
         // Check if current player (host) is folded and needs turn skipped
@@ -784,6 +861,7 @@ const main = async () => {
             const currentPlayerState = await (program as any).account.playerState.fetch(currentPlayerPda);
             const isFolded = currentPlayerState.hasFolded ?? currentPlayerState.has_folded;
             const isHost = currentPlayer.toBase58() === targetHost.toBase58();
+            const isBot = currentPlayer.toBase58() === bot.keypair.publicKey.toBase58();
             if (isFolded && isHost && hostKeypair) {
               console.log(`[BOT] Host is folded, using host keypair to skip turn`);
               const hostProgram = getProgram(idl, programId, buildProvider(connection, hostKeypair));
@@ -805,6 +883,29 @@ const main = async () => {
                 console.log(`[BOT] Host folded turn skipped successfully`);
               } catch (foldErr) {
                 console.error(`[BOT] Host fold skip failed`, foldErr);
+              }
+            } else if (isFolded && isBot) {
+              if (lastTurns.get(cacheKey) === turnKey) {
+                continue;
+              }
+              console.log(`[${bot.label}] folded but is current player - skipping turn`);
+              const botPlayerStatePda = derivePlayerStatePda(programId, gamePda, bot.keypair.publicKey);
+              const otherPlayerStates = allPlayerStates.filter((pda) => !pda.equals(botPlayerStatePda));
+              try {
+                await (program.methods as any)
+                  .bet(new BN(0), { fold: {} })
+                  .accounts({
+                    game: gamePda,
+                    playerState: botPlayerStatePda,
+                    player: bot.keypair.publicKey,
+                  })
+                  .remainingAccounts(otherPlayerStates.map((pubkey) => ({ pubkey, isSigner: false, isWritable: true })))
+                  .signers([bot.keypair])
+                  .rpc();
+                lastTurns.set(cacheKey, turnKey);
+                console.log(`[${bot.label}] folded turn skipped successfully`);
+              } catch (foldErr) {
+                console.error(`[${bot.label}] folded turn skip failed`, foldErr);
               }
             }
           } catch (e) {
@@ -958,8 +1059,6 @@ const main = async () => {
           }
         }
 
-        const turnKey = `${status}:${currentPlayerIndex}:${gameAccount.currentBet?.toString?.() ?? gameAccount.current_bet?.toString?.() ?? "0"}`;
-        const cacheKey = bot.keypair.publicKey.toBase58();
         if (lastTurns.get(cacheKey) === turnKey) {
           continue;
         }
@@ -971,11 +1070,13 @@ const main = async () => {
           derivePlayerStatePda(programId, gamePda, bot.keypair.publicKey),
           remainingPlayerStates
         );
-        // Wait after each bot action to avoid BorrowMutError
-        await sleep(3000);
+        // Wait after each bot action to avoid BorrowMutError and reduce RPC rate limits
+        await sleep(5000);
         if (stopRequested()) return;
+        // Additional per-bot throttle to avoid rate limits
+        await sleep(1500);
       }
-      await sleep(3000);
+      await sleep(8000);
     } while (!once);
     console.log("[BOT] one-shot cycle complete");
   };

@@ -4,6 +4,16 @@ import { ASSOCIATED_TOKEN_PROGRAM_ID, MintLayout, TOKEN_PROGRAM_ID, Token } from
 
 const getMintStorageKey = (walletKey: string) => `chipMint_${walletKey}`;
 
+const assertMintExists = async (
+  connection: Parameters<WalletContextState['sendTransaction']>[1],
+  mint: PublicKey
+) => {
+  const info = await connection.getAccountInfo(mint);
+  if (!info) {
+    throw new Error('Chip mint not found on this network. Clear local storage and mint chips again.');
+  }
+};
+
 const sendAndConfirm = async (
   connection: Parameters<WalletContextState['sendTransaction']>[1],
   wallet: WalletContextState,
@@ -22,14 +32,40 @@ const sendAndConfirm = async (
     transaction.partialSign(...signers);
   }
 
-  const signature = await wallet.sendTransaction(transaction, connection);
-  await connection.confirmTransaction({
-    signature,
-    blockhash: latestBlockhash.blockhash,
-    lastValidBlockHeight: latestBlockhash.lastValidBlockHeight
-  }, 'confirmed');
+  const feeEstimate = await connection.getFeeForMessage(transaction.compileMessage()).catch(() => null);
+  const feeLamports = feeEstimate?.value ?? 0;
+  const payerBalance = await connection.getBalance(wallet.publicKey);
+  if (payerBalance < feeLamports) {
+    throw new Error(`Insufficient SOL for transaction fees. Need at least ~${feeLamports} lamports for fees.`);
+  }
 
-  return signature;
+  try {
+    const signature = await wallet.sendTransaction(transaction, connection);
+    await connection.confirmTransaction({
+      signature,
+      blockhash: latestBlockhash.blockhash,
+      lastValidBlockHeight: latestBlockhash.lastValidBlockHeight
+    }, 'confirmed');
+
+    return signature;
+  } catch (error) {
+    try {
+      const simulation = await connection.simulateTransaction(transaction, {
+        sigVerify: false,
+        replaceRecentBlockhash: true
+      });
+      if (simulation.value.err) {
+        const logs = simulation.value.logs?.join('\n') ?? '';
+        const errMessage = `Transaction simulation failed: ${JSON.stringify(simulation.value.err)}${logs ? `\n${logs}` : ''}`;
+        throw new Error(errMessage);
+      }
+    } catch (simulationError) {
+      if (simulationError instanceof Error) {
+        throw simulationError;
+      }
+    }
+    throw error;
+  }
 };
 
 export const getOrCreateMint = async (connection: Parameters<WalletContextState['sendTransaction']>[1], wallet: WalletContextState) => {
@@ -91,6 +127,11 @@ export const getOrCreateAta = async (params: {
   );
   const info = await connection.getAccountInfo(ata);
   if (!info) {
+    const rentLamports = await connection.getMinimumBalanceForRentExemption(165);
+    const payerBalance = await connection.getBalance(wallet.publicKey);
+    if (payerBalance < rentLamports) {
+      throw new Error(`Insufficient SOL to create token account. Need at least ~${rentLamports} lamports for rent.`);
+    }
     const transaction = new Transaction();
     transaction.add(
       Token.createAssociatedTokenAccountInstruction(
@@ -118,6 +159,8 @@ export const mintChips = async (params: {
   if (!wallet.publicKey) {
     throw new Error('Wallet not connected');
   }
+
+  await assertMintExists(connection, mint);
 
   const ata = await getOrCreateAta({ connection, wallet, mint, owner: wallet.publicKey });
 
@@ -147,6 +190,8 @@ export const payEntryFee = async (params: {
     throw new Error('Wallet not connected');
   }
 
+  await assertMintExists(connection, mint);
+
   const payerAta = await getOrCreateAta({ connection, wallet, mint, owner: wallet.publicKey });
   const hostAta = await getOrCreateAta({ connection, wallet, mint, owner: host, allowOwnerOffCurve: true });
 
@@ -175,6 +220,8 @@ export const payBetChips = async (params: {
   if (!wallet.publicKey) {
     throw new Error('Wallet not connected');
   }
+
+  await assertMintExists(connection, mint);
 
   if (amount <= 0) {
     return { signature: '' };

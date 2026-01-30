@@ -11,6 +11,7 @@ import {
   getMXEAccAddress,
   getMempoolAccAddress
 } from '@arcium-hq/client';
+import { retryWithBackoff } from '../utils/rpcRetry';
 
 const IDL = idlJson as unknown as Idl;
 
@@ -116,7 +117,9 @@ export const createGame = async (params: {
   const [playerStatePda] = derivePlayerStatePda(programId, gamePda, host);
 
   // Get fresh blockhash to avoid "transaction already processed" errors
-  const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash('confirmed');
+  const { blockhash, lastValidBlockHeight } = await retryWithBackoff(() => 
+    connection.getLatestBlockhash('confirmed')
+  );
 
   const signature = await program.methods
     .createGame(new BN(gameId), new BN(buyInLamports))
@@ -154,7 +157,9 @@ export const joinGame = async (params: {
   const [playerStatePda] = derivePlayerStatePda(programId, gamePda, player);
 
   // Get fresh blockhash to avoid "transaction already processed" errors
-  const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash('confirmed');
+  const { blockhash, lastValidBlockHeight } = await retryWithBackoff(() => 
+    connection.getLatestBlockhash('confirmed')
+  );
 
   const signature = await program.methods
     .joinGame(new BN(buyInLamports))
@@ -232,7 +237,9 @@ export const placeBet = async (params: {
     );
   }
 
-  const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash('confirmed');
+  const { blockhash, lastValidBlockHeight } = await retryWithBackoff(() => 
+    connection.getLatestBlockhash('confirmed')
+  );
   const signature = await method.rpc({
     skipPreflight: false,
     commitment: 'confirmed'
