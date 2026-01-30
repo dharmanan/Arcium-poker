@@ -32,6 +32,14 @@ The latest devnet transactions for the demo wallet show the explicit fallback in
 
 These confirm the devnet fallback path. Full MPC callbacks are currently verifiable on localnet runs only.
 
+## Devnet On-Chain Evidence (MPC Enqueue)
+
+These devnet transactions show MPC enqueue instructions in program logs (e.g., `QueueShuffleAndDealCardsV3`, `QueueProveEntryFee`, `QueueComputation`):
+
+- QueueShuffleAndDealCardsV3: https://explorer.solana.com/tx/5b2WuZHeHEqubMrha6hWbPcuST46aFCDwgqSXr2BAQrhuZVu8Xm4syqopRsA1yr37xkUbyULHGQ1869WHeK2de3i?cluster=devnet
+- QueueProveEntryFee: https://explorer.solana.com/tx/4ySUuYUuPDGL496anXmaetvwZz62Gk3xjeTNuvasvTDc8uevvx4dRrZoedbmLijHqua1K9K6GmFfZ3cP3FTcMS31?cluster=devnet
+- QueueShuffleAndDealCardsV3: https://explorer.solana.com/tx/3gCpzo1C3VxZMBEmVXvm29FEmtuhG9YSG6TgtXq8nwsxCeNHUz2hXcp1qSTweC8dUz6KLEy4MHrJY1cBHjKq74kp?cluster=devnet
+
 ## Screenshots
 
 <div align="center">
