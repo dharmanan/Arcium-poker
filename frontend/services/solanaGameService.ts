@@ -664,23 +664,19 @@ export const waitForEntryPaid = async (params: {
     onStatusUpdate 
   } = params;
 
-  console.log('[waitForEntryPaid] Starting poll for playerStatePda:', playerStatePda.toBase58());
   const startTime = Date.now();
   let attempts = 0;
 
   while (Date.now() - startTime < timeoutMs) {
     attempts++;
-    console.log(`[waitForEntryPaid] Attempt ${attempts}...`);
     try {
       const state = await fetchPlayerState({ connection, wallet, programId, playerStatePda });
-      console.log(`[waitForEntryPaid] State:`, state);
       if (state.entryPaid) {
         onStatusUpdate?.(`✓ MPC callback confirmed after ${attempts} attempts`);
         return true;
       }
       onStatusUpdate?.(`Waiting for MPC callback... (attempt ${attempts})`);
     } catch (error) {
-      console.error(`[waitForEntryPaid] Error:`, error);
       onStatusUpdate?.(`Polling error: ${error instanceof Error ? error.message : 'Unknown'}`);
     }
     await new Promise(resolve => setTimeout(resolve, pollIntervalMs));

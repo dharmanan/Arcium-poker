@@ -17,6 +17,7 @@ export interface Player {
   isDealer: boolean;
   isAllIn: boolean;
   currentBet: number;
+  hasActed?: boolean;
   cards?: Card[]; // Only visible if it's the main player or showdown
   handDescription?: string; // e.g. "Two Pair"
 }

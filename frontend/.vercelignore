@@ -1,0 +1,7 @@
+node_modules/
+dist/
+artifacts/
+.keys/
+.vercel/
+solana*.tar.bz2
+*.log

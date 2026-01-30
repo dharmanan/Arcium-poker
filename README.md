@@ -65,6 +65,11 @@ These devnet transactions show MPC enqueue instructions in program logs (e.g., `
 - **Cluster Offset:** `456`
 - **RPC (default):** `https://api.devnet.solana.com`
 
+## Live Demo (Offchain)
+- **Offchain UI:** https://arciumpoker.vercel.app (offchain only)
+- If you want **onchain play**, multiple players can connect on **devnet** using the same `gameId`.
+- **Bots are not enabled onchain**; onchain is currently manual players only.
+
 ## Chip Token (Demo Chips)
 The UI creates a **demo chip token** on the current network the first time a wallet buys chips.
 

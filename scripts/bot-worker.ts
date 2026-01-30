@@ -437,25 +437,25 @@ const placeBotBet = async (
   gamePda: PublicKey,
   playerStatePda: PublicKey,
   remainingPlayerStates: PublicKey[]
-) => {
+): Promise<boolean> => {
   let gameAccount: any;
   try {
     gameAccount = await (program as any).account.game.fetch(gamePda);
   } catch (error) {
     console.error(`[${provider.publicKey.toBase58()}] game fetch failed`, error);
-    return;
+    return false;
   }
 
   const status = normalizeStatus(gameAccount.status);
   if (!["preflop", "flop", "turn", "river"].includes(status)) {
-    return;
+    return false;
   }
 
   const currentPlayerIndex = Number(gameAccount.currentPlayerIndex ?? gameAccount.current_player_index ?? 0);
   const players: PublicKey[] = gameAccount.players ?? [];
   const currentPlayer = players[currentPlayerIndex];
   if (!currentPlayer || currentPlayer.toBase58() !== provider.publicKey.toBase58()) {
-    return;
+    return false;
   }
 
   let playerAccount: any | null = null;
@@ -623,7 +623,7 @@ const placeBotBet = async (
         .remainingAccounts(remainingPlayerStates.map((pubkey) => ({ pubkey, isSigner: false, isWritable: true })))
         .rpc();
       console.log(`[${shortAddr}] FOLD (callAmount=${callAmount}, chips=${chips})`);
-      return;
+      return true;
     }
     
     if (decision.action === 'raise') {
@@ -637,7 +637,7 @@ const placeBotBet = async (
         .remainingAccounts(remainingPlayerStates.map((pubkey) => ({ pubkey, isSigner: false, isWritable: true })))
         .rpc();
       console.log(`[${shortAddr}] RAISE ${decision.raiseAmount} (pot=${pot}, chips=${chips})`);
-      return;
+      return true;
     }
 
     await (program.methods as any)
@@ -650,6 +650,7 @@ const placeBotBet = async (
       .remainingAccounts(remainingPlayerStates.map((pubkey) => ({ pubkey, isSigner: false, isWritable: true })))
       .rpc();
     console.log(`[${shortAddr}] CALL (callAmount=${callAmount}, pot=${pot})`);
+    return true;
   } catch (error) {
     const errMsg = String(error);
     if (errMsg.includes('BorrowMutError') || errMsg.includes('already borrowed')) {
@@ -657,6 +658,7 @@ const placeBotBet = async (
     } else {
       console.error(`[${provider.publicKey.toBase58()}] bet failed`, error);
     }
+    return false;
   }
 };
 
@@ -739,7 +741,10 @@ const main = async () => {
     targetGameId: number,
     stopRequested: () => boolean
   ) => {
+    const targetKey = `${targetHost.toBase58()}:${targetGameId}`;
+    activeTargetKey = targetKey;
     const gamePda = deriveGamePda(programId, targetHost, targetGameId);
+    let sawActiveHand = false;
 
     console.log("Bot worker started");
     console.log("RPC:", rpcUrl);
@@ -825,11 +830,18 @@ const main = async () => {
     const lastShowdownQueuedKey = new Map<string, string>();
     const lastShowdownQueuedAt = new Map<string, number>();
     const lastShuffleBypassAt = new Map<string, number>();
+    try {
     do {
       if (stopRequested()) return;
       for (const bot of providers) {
         const program = getProgram(idl, programId, bot.provider);
-        const gameAccount = await (program as any).account.game.fetch(gamePda);
+        let gameAccount: any;
+        try {
+          gameAccount = await (program as any).account.game.fetch(gamePda);
+        } catch (error) {
+          console.error("[BOT] game fetch failed, stopping", error);
+          return;
+        }
         const players: PublicKey[] = gameAccount.players ?? [];
         const allCandidates = players.map((p) => derivePlayerStatePda(programId, gamePda, p));
         const allPlayerStates = (await Promise.all(
@@ -853,6 +865,20 @@ const main = async () => {
         const turnKey = `${status}:${currentPlayerIndex}:${gameAccount.currentBet?.toString?.() ?? gameAccount.current_bet?.toString?.() ?? "0"}`;
         const cacheKey = bot.keypair.publicKey.toBase58();
         console.log(`[BOT] ${bot.keypair.publicKey.toBase58().slice(0,8)} status=${status} currentIdx=${currentPlayerIndex} currentPlayer=${currentPlayer?.toBase58()?.slice(0,8) ?? 'none'}`);
+
+        if (["preflop", "flop", "turn", "river", "showdown", "dealing", "shuffling"].includes(status)) {
+          sawActiveHand = true;
+        }
+
+        if (sawActiveHand && (status === "waitingforplayers" || status === "waiting_for_players")) {
+          console.log("[BOT] hand finished, returning to waiting state - stopping bots");
+          return;
+        }
+
+        if (status === "finished") {
+          console.log("[BOT] game finished, stopping bots");
+          return;
+        }
 
         // Check if current player (host) is folded and needs turn skipped
         if (["preflop", "flop", "turn", "river"].includes(status) && currentPlayer) {
@@ -1062,14 +1088,20 @@ const main = async () => {
         if (lastTurns.get(cacheKey) === turnKey) {
           continue;
         }
-        lastTurns.set(cacheKey, turnKey);
-        await placeBotBet(
+        
+        // Only mark turn as processed AFTER successful bet
+        const betSuccess = await placeBotBet(
           program,
           bot.provider,
           gamePda,
           derivePlayerStatePda(programId, gamePda, bot.keypair.publicKey),
           remainingPlayerStates
         );
+        
+        if (betSuccess) {
+          lastTurns.set(cacheKey, turnKey);
+        }
+        
         // Wait after each bot action to avoid BorrowMutError and reduce RPC rate limits
         await sleep(5000);
         if (stopRequested()) return;
@@ -1078,10 +1110,20 @@ const main = async () => {
       }
       await sleep(8000);
     } while (!once);
+    } finally {
+      if (activeTargetKey === targetKey) {
+        activeTargetKey = null;
+      }
+    }
     console.log("[BOT] one-shot cycle complete");
   };
 
   let desiredTarget: { host: PublicKey; gameId: number } | null = null;
+  let activeTargetKey: string | null = null;
+  const triggerWindowMs = Number(process.env.BOT_TRIGGER_WINDOW_MS ?? 10_000);
+  const triggerMax = Number(process.env.BOT_TRIGGER_MAX ?? 3);
+  const lastTriggerByIp = new Map<string, { windowStart: number; count: number }>();
+  const lastTriggerByGame = new Map<string, number>();
   if (hostPublicKey && gameId) {
     desiredTarget = { host: new PublicKey(hostPublicKey), gameId };
   }
@@ -1138,11 +1180,39 @@ const main = async () => {
             res.end(JSON.stringify({ error: "Unauthorized" }));
             return;
           }
+          const forwardedFor = req.headers["x-forwarded-for"];
+          const forwardedString = Array.isArray(forwardedFor) ? forwardedFor[0] : forwardedFor;
+          const forwardedIp = forwardedString?.split(",")[0]?.trim();
+          const ip = forwardedIp || (req.headers["x-real-ip"] as string | undefined) || req.socket.remoteAddress || "unknown";
+          const now = Date.now();
+          const ipWindow = lastTriggerByIp.get(ip) ?? { windowStart: now, count: 0 };
+          const inWindow = now - ipWindow.windowStart <= triggerWindowMs;
+          const nextWindow = inWindow ? ipWindow.windowStart : now;
+          const nextCount = (inWindow ? ipWindow.count : 0) + 1;
+          lastTriggerByIp.set(ip, { windowStart: nextWindow, count: nextCount });
+          if (nextCount > triggerMax) {
+            res.writeHead(429, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ error: "Too many requests" }));
+            return;
+          }
           const host = payload.host as string | undefined;
           const newGameId = Number(payload.gameId);
           if (!host || !newGameId) {
             res.writeHead(400, { "Content-Type": "application/json" });
             res.end(JSON.stringify({ error: "host and gameId are required" }));
+            return;
+          }
+          const targetKey = `${host}:${newGameId}`;
+          const lastGameTriggerAt = lastTriggerByGame.get(targetKey) ?? 0;
+          if (Date.now() - lastGameTriggerAt < 5000) {
+            res.writeHead(429, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ error: "Duplicate trigger" }));
+            return;
+          }
+          lastTriggerByGame.set(targetKey, Date.now());
+          if (activeTargetKey && activeTargetKey !== targetKey) {
+            res.writeHead(409, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ error: "Worker busy" }));
             return;
           }
           desiredTarget = { host: new PublicKey(host), gameId: newGameId };

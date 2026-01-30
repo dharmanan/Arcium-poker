@@ -114,9 +114,9 @@ export const PokerTable: React.FC<PokerTableProps> = ({ gameState, myPlayerId, s
                   
                   {/* Center Logo / Decoration */}
                   <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 opacity-20 pointer-events-none transform -skew-x-12">
-                     <div className="font-display text-4xl text-white/80 font-bold tracking-[0.2em] whitespace-nowrap drop-shadow-md">
-                        ROYAL FLUSH
-                     </div>
+                            <div className="font-display text-4xl text-white/80 font-bold tracking-[0.2em] whitespace-nowrap drop-shadow-md">
+                                ARCIUM POKER
+                            </div>
                      <div className="text-center font-serif text-sm text-white/60 mt-1 tracking-widest uppercase">High Stakes</div>
                   </div>
 
@@ -179,7 +179,7 @@ export const PokerTable: React.FC<PokerTableProps> = ({ gameState, myPlayerId, s
                   </div>
 
                   {/* Pot Area */}
-                  <div className="absolute top-[68%] left-1/2 -translate-x-1/2 -translate-y-1/2 z-10 flex flex-col items-center">
+                  <div className="absolute top-[68%] left-[46%] -translate-x-1/2 -translate-y-1/2 z-10 flex flex-col items-center">
                       <div className="font-display text-gold mb-1 tracking-widest text-[10px] uppercase drop-shadow">Pot</div>
                       <div className="relative">
                           {gameState.pot > 0 && <ChipStack amount={gameState.pot} />}
@@ -297,26 +297,6 @@ export const PokerTable: React.FC<PokerTableProps> = ({ gameState, myPlayerId, s
               );
           })}
       </div>
-
-      {/* Center Notification (Winner Banner) */}
-      {gameState.winners && (
-        <div className="absolute top-[30%] left-1/2 -translate-x-1/2 z-50 pointer-events-none">
-            <motion.div 
-                initial={{ scale: 0.5, opacity: 0, y: 50 }}
-                animate={{ scale: 1, opacity: 1, y: 0 }}
-                className="bg-gradient-to-r from-amber-700 via-amber-600 to-amber-700 border-y-2 border-amber-300 px-12 py-4 shadow-[0_10px_50px_rgba(0,0,0,0.8)]"
-            >
-                <div className="text-white font-display font-bold text-2xl tracking-wider text-center drop-shadow-md uppercase">
-                        {gameState.players.find(p => p.id === gameState.winners?.[0])?.name} Wins
-                </div>
-                {gameState.players.find(p => p.id === gameState.winners?.[0])?.handDescription && (
-                    <div className="text-amber-200 text-sm text-center font-bold tracking-widest uppercase mt-1">
-                            {gameState.players.find(p => p.id === gameState.winners?.[0])?.handDescription}
-                    </div>
-                )}
-            </motion.div>
-        </div>
-      )}
 
     </div>
   );

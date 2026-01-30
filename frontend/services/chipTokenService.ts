@@ -20,8 +20,8 @@ const sendAndConfirm = async (
   transaction: Transaction,
   signers: Keypair[] = []
 ) => {
-  if (!wallet.publicKey) {
-    throw new Error('Wallet not connected');
+  if (!wallet.publicKey || !wallet.signTransaction) {
+    throw new Error('Wallet not connected or does not support signing');
   }
 
   const latestBlockhash = await connection.getLatestBlockhash();
@@ -40,7 +40,15 @@ const sendAndConfirm = async (
   }
 
   try {
-    const signature = await wallet.sendTransaction(transaction, connection);
+    // Sign with wallet first
+    const signedTx = await wallet.signTransaction(transaction);
+    
+    // Send raw transaction
+    const signature = await connection.sendRawTransaction(signedTx.serialize(), {
+      skipPreflight: true,
+      preflightCommitment: 'confirmed'
+    });
+    
     await connection.confirmTransaction({
       signature,
       blockhash: latestBlockhash.blockhash,
@@ -49,6 +57,7 @@ const sendAndConfirm = async (
 
     return signature;
   } catch (error) {
+    console.error('[sendAndConfirm] Error:', error);
     try {
       const simulation = await connection.simulateTransaction(transaction, {
         sigVerify: false,
@@ -193,6 +202,10 @@ export const payEntryFee = async (params: {
   await assertMintExists(connection, mint);
 
   const payerAta = await getOrCreateAta({ connection, wallet, mint, owner: wallet.publicKey });
+
+  // Check payer balance
+  const payerBalance = await connection.getTokenAccountBalance(payerAta).catch(() => null);
+
   const hostAta = await getOrCreateAta({ connection, wallet, mint, owner: host, allowOwnerOffCurve: true });
 
   const transaction = new Transaction();
@@ -204,6 +217,17 @@ export const payEntryFee = async (params: {
     [],
     amount
   ));
+
+  // Simulate first to get better error
+  const latestBlockhash = await connection.getLatestBlockhash();
+  transaction.recentBlockhash = latestBlockhash.blockhash;
+  transaction.feePayer = wallet.publicKey;
+
+  const simulation = await connection.simulateTransaction(transaction);
+  if (simulation.value.err) {
+    throw new Error(`Transaction simulation failed: ${JSON.stringify(simulation.value.err)}\nLogs: ${simulation.value.logs?.join('\n')}`);
+  }
+
   const signature = await sendAndConfirm(connection, wallet, transaction);
 
   return { signature, payerAta, hostAta };

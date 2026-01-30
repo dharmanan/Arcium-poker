@@ -37,7 +37,8 @@ export const initializeLobby = (): GameState => {
             isFolded: false, 
             isDealer: false, 
             isAllIn: false, 
-            currentBet: 0, 
+            currentBet: 0,
+            hasActed: false,
             cards: [] 
         },
         { 
@@ -50,7 +51,8 @@ export const initializeLobby = (): GameState => {
             isFolded: false, 
             isDealer: false, 
             isAllIn: false, 
-            currentBet: 0, 
+            currentBet: 0,
+            hasActed: false,
             cards: [] 
         },
         { 
@@ -63,7 +65,8 @@ export const initializeLobby = (): GameState => {
             isFolded: false, 
             isDealer: false, 
             isAllIn: false, 
-            currentBet: 0, 
+            currentBet: 0,
+            hasActed: false,
             cards: [] 
         },
         { 
@@ -76,7 +79,8 @@ export const initializeLobby = (): GameState => {
             isFolded: false, 
             isDealer: true, 
             isAllIn: false, 
-            currentBet: 0, 
+            currentBet: 0,
+            hasActed: false,
             cards: [] 
         }
     ];
@@ -122,6 +126,7 @@ export const startNewHand = (prev: GameState): GameState => {
         isAllIn: false,
         isDealer: false,
         currentBet: 0,
+        hasActed: false,
         cards: [deck.pop()!, deck.pop()!] as Card[],
         handDescription: undefined
     }));
@@ -222,9 +227,15 @@ export const handlePlayerAction = (state: GameState, playerId: string, action: B
         // Re-open betting for others? Simplified: yes
         // In a real engine, we'd track who has acted.
         newState.lastAction = `${player.name} Raised to ${totalBet}`;
+        newState.players.forEach(p => {
+            if (!p.isFolded && !p.isAllIn && p.id !== player.id) {
+                p.hasActed = false;
+            }
+        });
     }
 
     player.isActive = false;
+    player.hasActed = true;
 
     // Check if Round Complete
     // A round is complete if all non-folded players have bet == currentBet (or are all-in) 
@@ -255,17 +266,18 @@ export const handlePlayerAction = (state: GameState, playerId: string, action: B
 
     // Logic to detect end of betting round:
     // If everyone matches currentBet (or is all in), go to next street.
-    const unmatched = newState.players.some(p => !p.isFolded && !p.isAllIn && p.currentBet < newState.currentBet);
+    const bettingPlayers = newState.players.filter(p => !p.isFolded && !p.isAllIn);
+    const unmatched = bettingPlayers.some(p => p.currentBet < newState.currentBet);
+    const everyoneActed = bettingPlayers.length === 0
+        ? true
+        : bettingPlayers.every(p => p.hasActed);
     
     // Also need to ensure everyone acted at least once (omitted for brevity, handled by 'raise' resetting action flag in full engines)
     // We'll assume if we circle back to a player who has already matched the bet, the round ends.
     // For this mock, we'll check: if (action wasn't raise) and (next player has already matched bet), round over.
     
     const nextPlayer = newState.players[nextIdx];
-    const isRoundOver = !unmatched && (
-        (action !== 'raise' && nextPlayer.currentBet === newState.currentBet) ||
-        (activePlayers.length === 0) // Everyone all in
-    );
+    const isRoundOver = !unmatched && everyoneActed;
 
     if (isRoundOver) {
         return advanceStreet(newState);
@@ -287,8 +299,11 @@ const advanceStreet = (state: GameState): GameState => {
     // Clear active flags before picking next player
     newState.players.forEach(p => p.isActive = false);
 
-    // Reset Bets for new round
-    newState.players.forEach(p => p.currentBet = 0);
+    // Reset Bets & actions for new round
+    newState.players.forEach(p => {
+        p.currentBet = 0;
+        p.hasActed = false;
+    });
     newState.currentBet = 0;
     newState.minRaise = BIG_BLIND;
 
@@ -403,19 +418,105 @@ export const getBotDecision = (state: GameState): { action: BetAction; amount?: 
     const player = state.players.find(p => p.id === state.currentPlayerId);
     if (!player) return { action: 'fold' };
 
-    const toCall = state.currentBet - player.currentBet;
-    const potOdds = toCall / (state.pot + toCall);
-    const random = Math.random();
+    const rankValue: Record<Rank, number> = {
+        '2': 2, '3': 3, '4': 4, '5': 5, '6': 6, '7': 7, '8': 8, '9': 9,
+        '10': 10, J: 11, Q: 12, K: 13, A: 14
+    };
 
-    // Very dumb bot logic
+    const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
+
+    const getPreflopStrength = (cards: Card[]) => {
+        if (cards.length < 2) return 0.2;
+        const [a, b] = cards;
+        const aVal = rankValue[a.rank];
+        const bVal = rankValue[b.rank];
+        const high = Math.max(aVal, bVal);
+        const low = Math.min(aVal, bVal);
+        const isPair = aVal === bVal;
+        const suited = a.suit === b.suit;
+        const gap = high - low;
+
+        if (isPair) {
+            return clamp(0.55 + (high / 14) * 0.35, 0.55, 0.95);
+        }
+
+        let strength = (high / 14) * 0.4 + (low / 14) * 0.2;
+        if (suited) strength += 0.08;
+        if (gap === 1) strength += 0.07;
+        else if (gap === 2) strength += 0.04;
+        if (high >= 13) strength += 0.05;
+        if (low >= 10) strength += 0.04;
+        return clamp(strength, 0.15, 0.85);
+    };
+
+    const hasFlushDraw = (cards: Card[]) => {
+        const counts = cards.reduce<Record<Suit, number>>((acc, card) => {
+            acc[card.suit] = (acc[card.suit] ?? 0) + 1;
+            return acc;
+        }, { hearts: 0, diamonds: 0, clubs: 0, spades: 0 });
+        return Math.max(...Object.values(counts)) === 4;
+    };
+
+    const hasStraightDraw = (cards: Card[]) => {
+        const unique = Array.from(new Set(cards.map(card => rankValue[card.rank]))).sort((a, b) => a - b);
+        if (unique.includes(14)) unique.unshift(1); // Wheel draw support
+        for (let start = 1; start <= 10; start += 1) {
+            const window = [start, start + 1, start + 2, start + 3, start + 4];
+            const hits = window.filter(value => unique.includes(value)).length;
+            if (hits === 4) return true;
+        }
+        return false;
+    };
+
+    const getPostflopStrength = (cards: Card[], community: Card[], stage: GameState['stage']) => {
+        const result = evaluateHand(cards, community);
+        let strength = result.score / 10;
+        if (stage !== 'river') {
+            const drawCards = [...cards, ...community];
+            if (hasFlushDraw(drawCards)) strength += 0.06;
+            if (hasStraightDraw(drawCards)) strength += 0.05;
+        }
+        return clamp(strength, 0.2, 0.98);
+    };
+
+    const toCall = Math.max(0, state.currentBet - player.currentBet);
+    const potOdds = toCall > 0 ? toCall / (state.pot + toCall) : 0;
+    const holeCards = player.cards ?? [];
+    const stage = state.stage;
+
+    const baseStrength = stage === 'preflop'
+        ? getPreflopStrength(holeCards)
+        : getPostflopStrength(holeCards, state.communityCards, stage);
+
+    const randomness = (Math.random() - 0.5) * 0.08; // small human-like noise
+    const strength = clamp(baseStrength + randomness, 0.05, 0.98);
+    const canRaise = player.chips > toCall + state.minRaise;
+
+    const raiseTotal = () => {
+        const baseRaise = state.currentBet + state.minRaise;
+        const potPressure = Math.floor(state.pot * (0.2 + strength * 0.6));
+        const target = baseRaise + potPressure;
+        const maxTotal = player.currentBet + player.chips;
+        return Math.min(maxTotal, Math.max(baseRaise, target));
+    };
+
     if (toCall === 0) {
-        // Check or Raise
-        if (random > 0.8) return { action: 'raise', amount: state.currentBet + state.minRaise };
+        if (strength > 0.72 && canRaise) return { action: 'raise', amount: raiseTotal() };
+        if (strength > 0.5 && Math.random() < 0.2 && canRaise) return { action: 'raise', amount: raiseTotal() };
         return { action: 'check' };
-    } else {
-        // Fold, Call, Raise
-        if (random < 0.2) return { action: 'fold' }; // 20% fold
-        if (random > 0.85) return { action: 'raise', amount: state.currentBet + state.minRaise }; // 15% raise
-        return { action: 'call' };
     }
+
+    if (strength + 0.03 < potOdds && Math.random() < 0.9) {
+        return { action: 'fold' };
+    }
+
+    if (strength > potOdds + 0.2 && canRaise) {
+        return { action: 'raise', amount: raiseTotal() };
+    }
+
+    if (strength > potOdds + 0.05 && canRaise && Math.random() < 0.25) {
+        return { action: 'raise', amount: raiseTotal() };
+    }
+
+    return { action: 'call' };
 };
