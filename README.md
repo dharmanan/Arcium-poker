@@ -22,6 +22,16 @@ We use Arcium's Multi-Party Computation to handle the sensitive parts of the gam
 
 On devnet, MPC transactions are queued but callbacks may not arrive due to executor availability. The fallback ensures the game remains demoable. For full MPC with real callbacks, run localnet (see below).
 
+## Devnet On-Chain Evidence (Fallback)
+
+The latest devnet transactions for the demo wallet show the explicit fallback instructions used when MPC callbacks are unavailable:
+
+- DevnetBypassShuffleAndDeal: https://explorer.solana.com/tx/2T83GVUqFukhC1EaLkjTYTHKyTfhpG3y2obwGDtsJxgc1fSjripBQWe8FB8SVqxPe49MBt5ZiqQMJsVQ5Qwsky92?cluster=devnet
+- StartGame: https://explorer.solana.com/tx/api1MC2GUPKVST18yGq5DYDFtn6PCGTe1ZuAQniif4q5xwzRDVco2hwz2Uchis346ZErXNMExxN2sNDY937gpUJ?cluster=devnet
+- CreateGame: https://explorer.solana.com/tx/551C9aLXDB2SADt3pwLpr7WtvJHJEGnEHZYwXUVAwNC523sne7zSmsJK7jQNnvdLaTGZggbKps5juBYLWfQoeXSW?cluster=devnet
+
+These confirm the devnet fallback path. Full MPC callbacks are currently verifiable on localnet runs only.
+
 ## Screenshots
 
 <div align="center">
