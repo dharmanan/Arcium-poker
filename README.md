@@ -123,9 +123,74 @@ npm run dev
 
 This will start the dev server and print the local URL (typically `http://localhost:3000`).
 
-### (Optional) Run Bots
-If you want automated players, start the bot worker from the repo root using the `bot:worker` script in [package.json](package.json).
-The bot worker listens on port `8787` for the UI trigger.
+### Before Playing (Recommended: Auto Bots via Script)
+We run the demo with **automatic bots**, so you don’t need to create multiple wallets manually.
+
+1. **Prepare bot.env**
+   - Copy `bot.env.example` → `bot.env`
+   - Fill in your bot keypairs **as BASE64** (BOT_1/2/3)
+   - Set `BOT_HOST_KEYPAIR_PATH` (host keypair file)
+   - (Optional) Set `BOT_HOST_PUBLIC_KEY` and `BOT_GAME_ID` to lock the worker to a specific game
+
+2. **Choose your bot mode**
+   - **Trigger mode (default in `bot.env.example`)**:
+     - `BOT_REQUIRE_TRIGGER=true`
+     - The worker opens **port 8787** and waits for the UI trigger
+     - You **must click “Bots On”** in the game screen, otherwise bots will NOT start
+   - **Auto-detect mode**:
+     - Set `BOT_REQUIRE_TRIGGER=false`
+     - No port is required; the worker auto-detects the latest `WaitingForPlayers` game
+
+3. **Fund the host + bot keypairs**
+    - Generate host + bot keypairs and fill `bot.env`:
+       ```bash
+       # create keypairs
+       mkdir -p .keys
+       solana-keygen new -o .keys/host.json
+       solana-keygen new -o .keys/bot_1.json
+       solana-keygen new -o .keys/bot_2.json
+       solana-keygen new -o .keys/bot_3.json
+
+       # pubkeys
+       solana-keygen pubkey .keys/bot_1.json
+       solana-keygen pubkey .keys/bot_2.json
+       solana-keygen pubkey .keys/bot_3.json
+
+       # base64 secrets (paste into BOT_*_SECRET_BASE64)
+       cat .keys/bot_1.json | python3 - <<'PY'
+       import sys, json, base64
+       data = json.load(sys.stdin)
+       print(base64.b64encode(bytes(data)).decode())
+       PY
+       ```
+    - Set `BOT_HOST_KEYPAIR_PATH=.keys/host.json` in `bot.env`.
+    - Airdrop SOL to host + bots (devnet):
+       ```bash
+       solana airdrop 2 $(solana-keygen pubkey .keys/host.json) --url https://api.devnet.solana.com
+       solana airdrop 2 $(solana-keygen pubkey .keys/bot_1.json) --url https://api.devnet.solana.com
+       solana airdrop 2 $(solana-keygen pubkey .keys/bot_2.json) --url https://api.devnet.solana.com
+       solana airdrop 2 $(solana-keygen pubkey .keys/bot_3.json) --url https://api.devnet.solana.com
+       ```
+    - For required envs and behavior, see [scripts/bot-worker.ts](scripts/bot-worker.ts).
+
+4. **Run the bot worker** (keep it running)
+```bash
+npm run bot:worker
+```
+
+**Notes:**
+- Recommended: run this in a **separate terminal** so the process keeps running while you use the UI.
+- If `BOT_REQUIRE_TRIGGER=true` (or `BOT_WORKER_PORT` is set), the worker opens an HTTP trigger on **port 8787**. The UI calls this when you click **“Bots On”**.
+- If `BOT_REQUIRE_TRIGGER=false`, **no port is required**; the worker auto-detects the latest game.
+- If you’re on Codespaces or a remote host, set `VITE_BOT_WORKER_URL` to your forwarded URL for port 8787.
+
+5. **Run the UI and create a game**
+   - The bot worker **auto-detects the new game** (WaitingForPlayers) and joins it.
+   - It **bypasses entry fees** and progresses the hand automatically.
+   - **Important:** If your UI requires manual trigger, you must click **“Bots On”** on the game screen, otherwise bots will NOT start.
+   - If you enable a “Bots On” button in the UI, it simply triggers the worker (when trigger mode is enabled).
+
+If bots don’t move, double-check `bot.env` values and that the bot worker is running.
 
 ## Devnet Demo Defaults
 The UI uses `devnet` by default. If MPC callbacks do not arrive in time, the fallback keeps the game progressing. This behavior is controlled via `VITE_MPC_MODE` (default: `devnet-fallback`).
@@ -175,6 +240,7 @@ With this setup, all MPC callbacks will be processed by your local executor node
 
 ## Troubleshooting
 - **403 from RPC**: your RPC endpoint is blocked or rate-limited. Switch `VITE_SOLANA_RPC_URL` in your local frontend env file to a public devnet RPC or your own provider.
+- **429 Too Many Requests**: your RPC is rate-limiting. Set `BOT_RPC_URL` to a dedicated RPC (Helius/QuickNode), or pause and retry after a minute.
 - **No chip balance**: the chip mint is network-specific. If the mint is missing, mint chips again using the UI.
 
 ## Key Files
