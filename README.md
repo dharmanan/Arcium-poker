@@ -259,4 +259,4 @@ With this setup, all MPC callbacks will be processed by your local executor node
 
 ## License
 
-ISC
+MIT
