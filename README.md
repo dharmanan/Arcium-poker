@@ -67,6 +67,7 @@ These devnet transactions show MPC enqueue instructions in program logs (e.g., `
 
 ## Live Demo (Offchain)
 - **Offchain UI:** https://arciumpoker.vercel.app (offchain only)
+- **Presentation Video:** https://www.youtube.com/watch?v=HuGYFlWgFEI
 - If you want **onchain play**, multiple players can connect on **devnet** using the same `gameId`.
 - **Bots are not enabled onchain**; onchain is currently manual players only.
 
