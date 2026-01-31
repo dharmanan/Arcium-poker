@@ -61,7 +61,7 @@ These devnet transactions show MPC enqueue instructions in program logs (e.g., `
 - [artifacts](artifacts) - Localnet/MXE artifacts and configs
 
 ## Current Devnet Deployment
-- **Program ID:** `3JPRmpPsWuCAb6KiudBaPG2o5t7duJ55gobsEgK1WDZa`
+- **Program ID:** [3JPRmpPsWuCAb6KiudBaPG2o5t7duJ55gobsEgK1WDZa](https://explorer.solana.com/address/3JPRmpPsWuCAb6KiudBaPG2o5t7duJ55gobsEgK1WDZa?cluster=devnet)
 - **Cluster Offset:** `456`
 - **RPC (default):** `https://api.devnet.solana.com`
 
