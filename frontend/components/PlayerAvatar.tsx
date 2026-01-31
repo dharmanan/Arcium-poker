@@ -70,7 +70,7 @@ export const PlayerAvatar: React.FC<PlayerAvatarProps> = ({ player, positionStyl
       } : {}}
     >
       {/* Cards (if visible) */}
-      <div className={`absolute ${cardPositionClass} w-32 h-24 flex items-center justify-center pointer-events-none perspective-500`}>
+      <div className={`absolute ${cardPositionClass} w-24 h-20 sm:w-32 sm:h-24 flex items-center justify-center pointer-events-none perspective-500`}>
          <AnimatePresence>
             {!player.isFolded && (player.cards || [undefined, undefined]).map((card, idx) => {
                 // Use stable key based on card value to prevent re-animation
@@ -154,7 +154,7 @@ export const PlayerAvatar: React.FC<PlayerAvatarProps> = ({ player, positionStyl
 
         {/* Avatar Circle */}
         <motion.div
-          className={`w-20 h-20 md:w-24 md:h-24 rounded-full border-4 overflow-hidden flex items-center justify-center bg-slate-900 relative z-10 box-border
+          className={`w-16 h-16 sm:w-20 sm:h-20 md:w-24 md:h-24 rounded-full border-4 overflow-hidden flex items-center justify-center bg-slate-900 relative z-10 box-border
             ${borderColor}
             ${player.isFolded ? 'opacity-60 grayscale brightness-50' : ''}
           `}
@@ -233,9 +233,9 @@ export const PlayerAvatar: React.FC<PlayerAvatarProps> = ({ player, positionStyl
       </div>
 
       {/* Info Box */}
-      <div className={`mt-3 bg-black/80 backdrop-blur-md border ${isWinner ? 'border-amber-400' : (player.isActive ? 'border-neon-blue/50' : (player.isAllIn ? 'border-neon-pink/50' : 'border-white/10'))} rounded-lg px-3 py-1.5 text-center min-w-[110px] shadow-lg`}>
-        <div className="text-xs text-slate-300 font-mono truncate max-w-[100px] mx-auto font-bold">{player.name}</div>
-        <div className={`font-digits font-bold text-sm ${isWinner ? 'text-amber-400' : (player.isAllIn ? 'text-neon-pink' : 'text-gold')}`}>
+      <div className={`mt-3 bg-black/80 backdrop-blur-md border ${isWinner ? 'border-amber-400' : (player.isActive ? 'border-neon-blue/50' : (player.isAllIn ? 'border-neon-pink/50' : 'border-white/10'))} rounded-lg px-2 py-1 text-center min-w-[90px] sm:min-w-[110px] shadow-lg`}>
+        <div className="text-[10px] sm:text-xs text-slate-300 font-mono truncate max-w-[90px] sm:max-w-[100px] mx-auto font-bold">{player.name}</div>
+        <div className={`font-digits font-bold text-[11px] sm:text-sm ${isWinner ? 'text-amber-400' : (player.isAllIn ? 'text-neon-pink' : 'text-gold')}`}>
              {player.isAllIn && !isWinner ? 'ALL-IN' : `$${player.chips.toLocaleString()}`}
         </div>
         

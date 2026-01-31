@@ -81,6 +81,8 @@ export default function App() {
     const [hostPublicKeyInput, setHostPublicKeyInput] = useState('');
     const [lastWinPot, setLastWinPot] = useState(0); // Track pot before it resets
     const [menuOpen, setMenuOpen] = useState(false);
+    const [isMobile, setIsMobile] = useState(false);
+    const [showMobileNotice, setShowMobileNotice] = useState(false);
     const wallet = useWallet();
     const anchorWallet = useAnchorWallet();
     const { connection } = useConnection();
@@ -162,6 +164,32 @@ export default function App() {
     const updateEntryStatus = (message: string) => {
         setEntryStatus(message);
     };
+
+    useEffect(() => {
+        if (typeof window === 'undefined') return;
+        const media = window.matchMedia('(max-width: 900px)');
+        const update = () => setIsMobile(media.matches);
+        update();
+        if (media.addEventListener) {
+            media.addEventListener('change', update);
+            return () => media.removeEventListener('change', update);
+        }
+        media.addListener(update);
+        return () => media.removeListener(update);
+    }, []);
+
+    useEffect(() => {
+        if (!isMobile) {
+            setShowMobileNotice(false);
+            return;
+        }
+        try {
+            const dismissed = localStorage.getItem('mobile_notice_dismissed') === '1';
+            setShowMobileNotice(!dismissed);
+        } catch {
+            setShowMobileNotice(true);
+        }
+    }, [isMobile]);
 
     const getStatusKey = (status: unknown) => {
         if (status && typeof status === 'object') {
@@ -2433,8 +2461,8 @@ export default function App() {
       </div>
 
       {/* Header */}
-      <header className="fixed top-0 left-0 right-0 p-4 z-50 flex justify-between items-center pointer-events-none">
-          <div className="flex items-center gap-4 pointer-events-auto relative menu-container">
+      <header className="fixed top-0 left-0 right-0 p-2 sm:p-4 z-50 flex flex-wrap justify-between items-center gap-2 pointer-events-none">
+          <div className="flex items-center gap-3 sm:gap-4 pointer-events-auto relative menu-container">
               <button 
                   onClick={() => setMenuOpen(!menuOpen)}
                   className="p-2 rounded-full bg-black/40 hover:bg-black/60 border border-white/10 text-white/80 transition-colors backdrop-blur-md shadow-lg"
@@ -2517,7 +2545,7 @@ export default function App() {
 
               <div className="flex flex-col drop-shadow-md">
                   <span className="text-[10px] text-white/60 font-display tracking-widest uppercase">Stage</span>
-                  <span className="text-neon-blue font-display font-bold text-lg leading-tight">{gameState.stage}</span>
+                  <span className="text-neon-blue font-display font-bold text-base sm:text-lg leading-tight">{gameState.stage}</span>
               </div>
           </div>
 
@@ -2558,14 +2586,14 @@ export default function App() {
           </div>
 
           {/* Last Action Log */}
-          <div className="absolute top-20 left-1/2 -translate-x-1/2 md:top-6 pointer-events-none transition-all duration-500">
+             <div className="absolute top-24 left-1/2 -translate-x-1/2 md:top-6 pointer-events-none transition-all duration-500 hidden sm:block">
              <div className={`text-sm font-medium px-6 py-2 rounded-full border backdrop-blur-md shadow-[0_4px_20px_rgba(0,0,0,0.5)] flex items-center gap-2 ${theme === 'midnight' ? 'bg-black/60 border-amber-500/30 text-amber-100' : 'bg-slate-900/60 border-neon-blue/30 text-neon-blue'}`}>
                 <span className={`w-2 h-2 rounded-full animate-pulse ${theme === 'midnight' ? 'bg-amber-500' : 'bg-neon-blue'}`} />
                 {gameState.lastAction}
              </div>
           </div>
 
-                    <div className="flex items-center gap-4 pointer-events-auto">
+                    <div className="flex items-center gap-2 sm:gap-4 pointer-events-auto flex-wrap justify-end">
                             <div className="hidden md:flex items-center gap-2 px-3 py-2 rounded-full bg-black/40 border border-white/10 text-white/80 backdrop-blur-md shadow-lg">
                                 <Wallet size={18} />
                                 <span className="text-xs">
@@ -2588,11 +2616,11 @@ export default function App() {
                                 Bots {botsEnabled ? 'On' : 'Off'}
                             </button>
                             <div className="pointer-events-auto">
-                                <WalletMultiButton className="!bg-neon-blue/20 !text-neon-blue !border !border-neon-blue/40 hover:!bg-neon-blue/30 !rounded-full !px-4 !py-2" />
+                                <WalletMultiButton className="!bg-neon-blue/20 !text-neon-blue !border !border-neon-blue/40 hover:!bg-neon-blue/30 !rounded-full !px-3 !py-1.5 sm:!px-4 sm:!py-2 !text-xs sm:!text-sm" />
                             </div>
               <button 
                 onClick={toggleTheme}
-                className="p-2 rounded-full bg-black/40 hover:bg-black/60 border border-white/10 text-white/80 transition-colors backdrop-blur-md shadow-lg"
+                className="hidden sm:inline-flex p-2 rounded-full bg-black/40 hover:bg-black/60 border border-white/10 text-white/80 transition-colors backdrop-blur-md shadow-lg"
                 title="Toggle Theme"
               >
                   {theme === 'midnight' ? <Moon size={24} className="text-amber-200" /> : <Sun size={24} className="text-neon-pink" />}
@@ -2600,19 +2628,19 @@ export default function App() {
 
               <button 
                 onClick={() => setShowMyCards(!showMyCards)}
-                className={`p-2 rounded-full border transition-all shadow-lg backdrop-blur-md ${showMyCards ? 'bg-neon-blue/20 border-neon-blue text-neon-blue' : 'bg-black/40 border-white/10 text-slate-400 hover:bg-black/60'}`}
+                className={`hidden sm:inline-flex p-2 rounded-full border transition-all shadow-lg backdrop-blur-md ${showMyCards ? 'bg-neon-blue/20 border-neon-blue text-neon-blue' : 'bg-black/40 border-white/10 text-slate-400 hover:bg-black/60'}`}
                 title={showMyCards ? "Hide Cards" : "Show Cards"}
               >
                   {showMyCards ? <Eye size={24} /> : <EyeOff size={24} />}
               </button>
-              <button className="p-2 rounded-full bg-black/40 hover:bg-black/60 border border-white/10 text-white/80 transition-colors backdrop-blur-md shadow-lg">
+              <button className="hidden sm:inline-flex p-2 rounded-full bg-black/40 hover:bg-black/60 border border-white/10 text-white/80 transition-colors backdrop-blur-md shadow-lg">
                   <Volume2 size={24} />
               </button>
           </div>
       </header>
 
             {/* Devnet Info */}
-            <div className="fixed bottom-4 left-4 z-40 pointer-events-none">
+            <div className="fixed bottom-4 left-4 z-40 pointer-events-none hidden sm:block">
                 <div className="pointer-events-auto text-xs font-medium px-4 py-2 rounded-full border border-white/10 bg-black/40 text-white/80 backdrop-blur-md shadow-lg">
                     <span className="text-neon-blue">{cluster ?? 'devnet'}</span>
                     <span className="mx-2">•</span>
@@ -2714,7 +2742,27 @@ export default function App() {
             </div>
 
       {/* Main Game Container */}
-      <main className="h-screen w-screen flex items-center justify-center p-4 pt-16 pb-32 overflow-hidden perspective-[1200px]">
+      <main className="h-screen w-screen flex items-center justify-center p-4 pt-20 sm:pt-16 pb-28 sm:pb-32 overflow-hidden perspective-[1200px]">
+         {isMobile && showMobileNotice && (
+             <div className="fixed top-16 left-1/2 -translate-x-1/2 z-[60] pointer-events-none">
+                 <div className="pointer-events-auto text-[11px] text-amber-200/90 border border-amber-300/30 bg-amber-500/10 px-3 py-2 rounded-lg flex items-center justify-between gap-3 shadow-lg">
+                     <span>For the best experience, please play on desktop.</span>
+                     <button
+                         onClick={() => {
+                             try {
+                                 localStorage.setItem('mobile_notice_dismissed', '1');
+                             } catch {
+                                 // ignore storage errors
+                             }
+                             setShowMobileNotice(false);
+                         }}
+                         className="px-2 py-1 text-[10px] font-bold uppercase tracking-widest rounded bg-amber-300/20 border border-amber-300/40 text-amber-100 hover:bg-amber-300/30"
+                     >
+                         OK
+                     </button>
+                 </div>
+             </div>
+         )}
          <PokerTable gameState={gameState} myPlayerId={myPlayerId} showHeroCards={showMyCards && !waitingForPlayers} />
 
          {/* JOINING PLAYERS OVERLAY */}
@@ -2753,7 +2801,7 @@ export default function App() {
          )}
 
          {onChainGamePda && !waitingForPlayers && (
-             <div className="fixed top-16 left-1/2 -translate-x-1/2 bg-black/60 backdrop-blur-md px-4 py-2 rounded-full border border-amber-300/40 text-[11px] text-amber-200/80 shadow-lg z-40">
+             <div className="fixed top-16 left-1/2 -translate-x-1/2 bg-black/60 backdrop-blur-md px-4 py-2 rounded-full border border-amber-300/40 text-[11px] text-amber-200/80 shadow-lg z-40 hidden sm:block">
                  Demo Notice: Devnet MPC callbacks can be delayed. UI uses fallback to keep the game flowing.
              </div>
          )}

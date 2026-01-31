@@ -54,21 +54,53 @@ const SEAT_LAYOUT = [
     }
 ];
 
+const SEAT_LAYOUT_MOBILE = [
+    // 0: Hero (Bottom Center)
+    {
+        avatar: { bottom: '4%', left: '50%', transform: 'translate(-50%, 0%) scale(0.85)', zIndex: 30 },
+        chipStart: { top: '84%', left: '50%', scale: 0.85 }
+    },
+    // 1: Right Center
+    {
+        avatar: { top: '58%', right: '3%', transform: 'translate(0%, -50%) scale(0.7)', zIndex: 20 },
+        chipStart: { top: '58%', left: '76%', scale: 0.7 }
+    },
+    // 2: Top Center
+    {
+        avatar: { top: '3%', left: '50%', transform: 'translate(-50%, -50%) scale(0.65)', zIndex: 20 },
+        chipStart: { top: '18%', left: '50%', scale: 0.65 }
+    },
+    // 3: Left Center
+    {
+        avatar: { top: '58%', left: '3%', transform: 'translate(0%, -50%) scale(0.7)', zIndex: 20 },
+        chipStart: { top: '58%', left: '24%', scale: 0.7 }
+    }
+];
+
 export const PokerTable: React.FC<PokerTableProps> = ({ gameState, myPlayerId, showHeroCards }) => {
   const visualPlayers = getRotatedPlayers(gameState.players, myPlayerId);
   const [flyingChips, setFlyingChips] = useState<FlyingChip[]>([]);
   const prevBets = useRef<Record<string, number>>({});
     const encryptedCommunityCards = Math.max(0, Math.min(5, gameState.encryptedCommunityCards ?? 0));
+    const [isMobile, setIsMobile] = useState(false);
+        const seatLayout = isMobile ? SEAT_LAYOUT_MOBILE : SEAT_LAYOUT;
+
+    useEffect(() => {
+        const update = () => setIsMobile(typeof window !== 'undefined' && window.innerWidth < 640);
+        update();
+        window.addEventListener('resize', update);
+        return () => window.removeEventListener('resize', update);
+    }, []);
 
   // Detect pot collection (Round End or Bet Collection)
-  useEffect(() => {
-    const newFlyingChips: FlyingChip[] = [];
+    useEffect(() => {
+                        const newFlyingChips: FlyingChip[] = [];
 
     visualPlayers.forEach((p, idx) => {
       const oldBet = prevBets.current[p.id] || 0;
       // Trigger when currentBet clears to 0 but there was a bet previously (End of round collection)
       if (oldBet > 0 && p.currentBet === 0) {
-          const layout = SEAT_LAYOUT[idx];
+                    const layout = seatLayout[idx];
           newFlyingChips.push({
               id: `${p.id}-${Date.now()}-${Math.random()}`,
               from: { ...layout.chipStart, opacity: 1 },
@@ -88,16 +120,16 @@ export const PokerTable: React.FC<PokerTableProps> = ({ gameState, myPlayerId, s
             setFlyingChips(prev => prev.filter(c => !newFlyingChips.find(n => n.id === c.id)));
         }, 800);
     }
-  }, [gameState.pot, gameState.stage, visualPlayers]);
+    }, [gameState.pot, gameState.stage, visualPlayers, seatLayout]);
 
   return (
-    <div className="relative w-full max-w-4xl aspect-[1.8/1] mx-auto">
+    <div className="relative w-full max-w-4xl aspect-[1.6/1] sm:aspect-[1.8/1] mx-auto">
       
       {/* 3D Tilted Table Container */}
-      <div 
-        className="absolute inset-0 w-full h-full transition-transform duration-700"
-        style={{ transform: 'rotateX(20deg) scale(0.95)' }} // Main perspective tilt
-      >
+            <div 
+                className="absolute inset-0 w-full h-full transition-transform duration-700"
+                style={{ transform: isMobile ? 'rotateX(12deg) scale(0.9)' : 'rotateX(20deg) scale(0.95)' }} // Main perspective tilt
+            >
           {/* Table Shadow on Floor */}
           <div className="absolute top-[10%] left-[-5%] right-[-5%] bottom-[-15%] bg-black/60 rounded-[50%] blur-2xl transform translate-y-12" />
 
@@ -121,7 +153,7 @@ export const PokerTable: React.FC<PokerTableProps> = ({ gameState, myPlayerId, s
                   </div>
 
                   {/* Community Cards Area */}
-                  <div className="absolute top-[42%] left-1/2 -translate-x-1/2 -translate-y-1/2 flex gap-3 z-10 perspective-1000">
+                  <div className={`absolute top-[42%] left-1/2 -translate-x-1/2 -translate-y-1/2 flex ${isMobile ? 'gap-2' : 'gap-3'} z-10 perspective-1000`}>
                       <AnimatePresence>
                           {gameState.communityCards.map((card, idx) => (
                               <motion.div 
@@ -156,7 +188,7 @@ export const PokerTable: React.FC<PokerTableProps> = ({ gameState, myPlayerId, s
                                   <PlayingCard 
                                       card={card} 
                                       faceUp={true} 
-                                      size="md" 
+                                      size={isMobile ? "sm" : "md"} 
                                       glowing={idx === gameState.communityCards.length - 1}
                                       className="shadow-[0_10px_20px_rgba(0,0,0,0.5)]"
                                   />
@@ -168,23 +200,23 @@ export const PokerTable: React.FC<PokerTableProps> = ({ gameState, myPlayerId, s
                           <PlayingCard
                               key={`encrypted-${i}`}
                               faceUp={false}
-                              size="md"
+                              size={isMobile ? "sm" : "md"}
                               className="opacity-90"
                           />
                       ))}
                       {/* Placeholders */}
                       {Array.from({length: Math.max(0, 5 - gameState.communityCards.length - encryptedCommunityCards)}).map((_, i) => (
-                          <div key={`placeholder-${i}`} className="w-20 h-28 rounded-lg border-2 border-[#ffffff10] bg-[#00000010]" />
+                          <div key={`placeholder-${i}`} className={`${isMobile ? 'w-14 h-20 rounded-md' : 'w-20 h-28 rounded-lg'} border-2 border-[#ffffff10] bg-[#00000010]`} />
                       ))}
                   </div>
 
                   {/* Pot Area */}
                   <div className="absolute top-[68%] left-[46%] -translate-x-1/2 -translate-y-1/2 z-10 flex flex-col items-center">
-                      <div className="font-display text-gold mb-1 tracking-widest text-[10px] uppercase drop-shadow">Pot</div>
+                      <div className={`font-display text-gold mb-1 tracking-widest ${isMobile ? 'text-[9px]' : 'text-[10px]'} uppercase drop-shadow`}>Pot</div>
                       <div className="relative">
                           {gameState.pot > 0 && <ChipStack amount={gameState.pot} />}
                       </div>
-                      <div className="mt-1 font-digits text-xl text-white font-bold drop-shadow-md bg-black/40 px-3 rounded-full border border-white/10">
+                      <div className={`mt-1 font-digits ${isMobile ? 'text-lg' : 'text-xl'} text-white font-bold drop-shadow-md bg-black/40 px-3 rounded-full border border-white/10`}>
                           ${gameState.pot}
                       </div>
                   </div>
@@ -214,7 +246,7 @@ export const PokerTable: React.FC<PokerTableProps> = ({ gameState, myPlayerId, s
           {visualPlayers.map((player, idx) => {
               const isHero = idx === 0;
               const isWinner = gameState.winners?.includes(player.id);
-              const layout = SEAT_LAYOUT[idx];
+              const layout = seatLayout[idx];
               
               return (
                 <div key={player.id} className="pointer-events-auto">
